@@ -1,0 +1,155 @@
+# Tastytrade Live Trade Journal
+
+A Python app that connects to your tastytrade account, fetches your trades and positions via the API, pulls live market data from yfinance, and generates a fully-formatted Excel workbook (`live_journal.xlsx`) with Bloomberg Terminal dark styling.
+
+## What You Get
+
+The generated Excel file has 4 sheets:
+
+- **Trade_Log** — All your trades (open + closed) with formulas for Realized P&L, Cumulative P&L, Win/Loss, and % Return. Editable columns for Strategy, Rationale, Notes, and Star rating.
+- **Market_Data** — Live prices, volume, day high/low for every symbol in your journal.
+- **Positions** — Open positions with unrealized/realized P&L, all driven by Excel formulas.
+- **Dashboard** — Account overview, trade statistics (win rate, avg hold days), performance metrics (profit factor, avg win/loss, largest win/loss, expectancy), and a portfolio value chart.
+
+## Prerequisites
+
+- Python 3.12+
+- A [tastytrade](https://tastytrade.com) brokerage account
+- A tastytrade API application (for OAuth credentials)
+
+## Setup
+
+### 1. Clone and install dependencies
+
+```bash
+git clone <your-repo-url>
+cd tastytrade_live_journal
+python -m venv .venv
+source .venv/bin/activate    # macOS/Linux
+# .venv\Scripts\activate     # Windows
+pip install -r requirements.txt
+```
+
+### 2. Create your config file
+
+```bash
+mkdir -p config
+```
+
+Create `config/config.json` with your tastytrade API credentials:
+
+```json
+{
+  "client_id": "YOUR_CLIENT_ID",
+  "client_secret": "YOUR_CLIENT_SECRET",
+  "refresh_token": "",
+  "account_number": "YOUR_ACCOUNT_NUMBER",
+  "start_date": "2025-01-01"
+}
+```
+
+| Field | Where to find it |
+|-------|-----------------|
+| `client_id` | From your tastytrade API application (developer portal) |
+| `client_secret` | From your tastytrade API application (developer portal) |
+| `refresh_token` | Generated in step 3 below |
+| `account_number` | Your tastytrade account number (e.g. `5WX00000`) |
+| `start_date` | Only include trades from this date forward (optional, omit to include all) |
+
+> **This file contains secrets.** It is already in `.gitignore` and will never be committed.
+
+### 3. Get your refresh token
+
+Run the OAuth helper — it opens your browser, you log in to tastytrade, and it saves the refresh token to your config:
+
+```bash
+python get_token.py
+```
+
+This will:
+1. Open your browser to the tastytrade login page
+2. After you log in, redirect to `localhost:8000`
+3. Exchange the auth code for a refresh token
+4. Save it to `config/config.json`
+
+### 4. Generate your journal
+
+```bash
+python main.py
+```
+
+This fetches your trades from the API, pulls market data from yfinance, and creates `live_journal.xlsx` in the project root. Open it in Excel.
+
+## Usage
+
+### Normal run (always re-fetches from API)
+
+```bash
+python main.py
+```
+
+Every run pulls the latest trades and positions from tastytrade, fetches current market data, and regenerates `live_journal.xlsx`.
+
+### Full rebuild
+
+```bash
+python main.py --rebuild
+```
+
+Deletes the existing file first, then regenerates from scratch. Use this if anything looks off.
+
+### Auto-refresh market data
+
+```bash
+python main.py --schedule
+```
+
+Refreshes market prices every 15 minutes during market hours (Mon-Fri 9:30-16:00 ET). Only updates the Market_Data sheet — does not re-fetch trades.
+
+### Sandbox mode
+
+```bash
+python main.py --sandbox
+```
+
+Uses the tastytrade sandbox/certification environment instead of production.
+
+## Project Structure
+
+```
+tastytrade_live_journal/
+├── main.py              # The entire app (single file)
+├── get_token.py         # One-time OAuth helper
+├── requirements.txt     # Python dependencies
+├── config/
+│   └── config.json      # Your API credentials (git-ignored)
+├── live_journal.xlsx    # Generated output (git-ignored)
+└── .gitignore
+```
+
+## Editing Your Trades
+
+The Trade_Log sheet has editable columns that won't be overwritten on re-runs:
+
+| Column | Purpose |
+|--------|---------|
+| E — Option | Option contract details |
+| F — DTE | Days to expiration |
+| G — Expiry | Expiration date |
+| H — SL | Stop loss level |
+| I — Strategy | Your strategy name |
+| J — Rationale | Why you entered the trade |
+| K — Star | Rate the trade setup |
+| L — Notes | Post-trade review notes |
+| P — AAR | After-action review |
+
+> **Note:** Since the app regenerates the file each run, any manual edits to these columns will be lost. A future update will preserve user-edited fields across runs.
+
+## Troubleshooting
+
+| Problem | Solution |
+|---------|----------|
+| `Config file not found` | Create `config/config.json` per step 2 |
+| `Tastytrade API failed` | Re-run `python get_token.py` to refresh your token |
+| `PermissionError` on save | Close `live_journal.xlsx` in Excel before running |
+| Formulas show `#VALUE!` | Open in desktop Excel (Google Sheets doesn't support all formulas) |
