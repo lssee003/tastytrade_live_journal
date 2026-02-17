@@ -1,0 +1,22 @@
+# Credentials
+config/config.json
+tokens.json
+.env
+
+# Excel output
+*.xlsx
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+~$*
