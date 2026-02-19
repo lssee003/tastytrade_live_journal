@@ -1,0 +1,181 @@
+"""Journal data building from API trade history and symbol extraction."""
+
+import logging
+from collections import defaultdict
+from datetime import datetime
+
+import openpyxl
+
+from app.settings import LIVE_JOURNAL_FILE
+
+log = logging.getLogger("journal")
+
+
+def extract_symbols(journal_data: list[list]) -> list[str]:
+    """Unique ticker symbols from column B."""
+    return sorted({row[1] for row in journal_data[1:] if row[1] is not None})
+
+
+def extract_open_symbols(journal_data: list[list]) -> list[str]:
+    """Symbols with at least one open position (column N empty)."""
+    syms = set()
+    for row in journal_data[1:]:
+        if row[1] is not None and row[13] is None:
+            syms.add(row[1])
+    return sorted(syms)
+
+
+def read_symbols_from_live_journal() -> list[str]:
+    """Read ticker symbols from Market_Data sheet of an existing live_journal."""
+    wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
+    ws = wb["Market_Data"]
+    symbols = []
+    for row in ws.iter_rows(min_row=2, max_col=1, values_only=True):
+        if row[0] is not None:
+            symbols.append(row[0])
+    wb.close()
+    return sorted(symbols)
+
+
+def build_journal_from_api(positions, trades, start_date: str | None = None) -> list[list]:
+    """Build journal data from live tastytrade positions and trade history.
+
+    Includes both currently-open positions AND closed round-trip trades.
+    Handles both long (BTO->STC) and short (STO->BTC) trades.
+    Short positions use negative quantity so Excel formulas work correctly.
+    Uses FIFO matching per symbol per direction. Sorted by date descending.
+    """
+    from datetime import date as dt_date
+
+    headers = [
+        "Date", "Ticker", "Entry", "Qty", "Option", "DTE", "Expiry", "SL",
+        "Strategy", "Rationale", "\u2b50", "Notes",
+        "Closing Date", "Closing", "Closing P&L", "AAR",
+    ]
+
+    sd = dt_date.fromisoformat(start_date) if start_date else None
+
+    relevant = trades
+    if sd:
+        relevant = [t for t in trades if t.transaction_date >= sd]
+
+    long_opens: dict[str, list] = defaultdict(list)
+    long_closes: dict[str, list] = defaultdict(list)
+    short_opens: dict[str, list] = defaultdict(list)
+    short_closes: dict[str, list] = defaultdict(list)
+
+    for t in sorted(relevant, key=lambda x: x.executed_at):
+        sym = t.underlying_symbol
+        if t.transaction_sub_type == "Buy to Open":
+            long_opens[sym].append(t)
+        elif t.transaction_sub_type == "Sell to Close":
+            long_closes[sym].append(t)
+        elif t.transaction_sub_type == "Sell to Open":
+            short_opens[sym].append(t)
+        elif t.transaction_sub_type == "Buy to Close":
+            short_closes[sym].append(t)
+
+    long_matched, long_remaining = _fifo_match(long_opens, long_closes, +1)
+    short_matched, short_remaining = _fifo_match(short_opens, short_closes, -1)
+
+    all_matched = long_matched + short_matched
+    all_remaining: dict[str, list] = {}
+    for d in (long_remaining, short_remaining):
+        for sym, entries in d.items():
+            all_remaining.setdefault(sym, []).extend(entries)
+
+    data_rows: list[list] = []
+
+    # Open positions
+    for sym in sorted(all_remaining.keys()):
+        for o, qty_sign in all_remaining[sym]:
+            entry_date = o["date"]
+            if sd and entry_date < sd:
+                entry_date = sd
+            row = [None] * 16
+            row[0] = datetime(entry_date.year, entry_date.month, entry_date.day)
+            row[1] = sym
+            row[2] = o["avg_price"]
+            row[3] = int(o["total_qty"]) * qty_sign
+            data_rows.append(row)
+
+    # Closed round-trips
+    for m in all_matched:
+        entry_date = m["entry_date"]
+        if sd and entry_date < sd:
+            entry_date = sd
+        row = [None] * 16
+        row[0] = datetime(entry_date.year, entry_date.month, entry_date.day)
+        row[1] = m["symbol"]
+        row[2] = m["entry_price"]
+        row[3] = m["qty"]
+        close_date = m["close_date"]
+        row[12] = datetime(close_date.year, close_date.month, close_date.day)
+        row[13] = m["close_price"]
+        row[14] = (m["close_price"] - m["entry_price"]) * m["qty"]
+        data_rows.append(row)
+
+    data_rows.sort(key=lambda r: r[0], reverse=True)
+
+    log.info("Journal: %d open, %d closed (%d long, %d short)",
+             sum(1 for r in data_rows if r[13] is None),
+             sum(1 for r in data_rows if r[13] is not None),
+             len(long_matched), len(short_matched))
+    return [headers] + data_rows
+
+
+def _aggregate_fills(fill_list):
+    """Group fills by (symbol, txn_date) and return aggregated entries."""
+    grouped: dict[tuple, dict] = {}
+    for t in fill_list:
+        key = (t.underlying_symbol, t.transaction_date)
+        if key not in grouped:
+            grouped[key] = {
+                "symbol": t.underlying_symbol,
+                "date": t.transaction_date,
+                "executed_at": t.executed_at,
+                "total_cost": 0.0,
+                "total_qty": 0.0,
+            }
+        g = grouped[key]
+        qty = float(t.quantity)
+        price = float(t.price)
+        g["total_qty"] += qty
+        g["total_cost"] += qty * price
+        if t.executed_at < g["executed_at"]:
+            g["executed_at"] = t.executed_at
+    result = []
+    for g in grouped.values():
+        g["avg_price"] = g["total_cost"] / g["total_qty"] if g["total_qty"] else 0
+        result.append(g)
+    return sorted(result, key=lambda x: x["executed_at"])
+
+
+def _fifo_match(opens_map, closes_map, qty_sign: int):
+    """FIFO match opens with closes. qty_sign: +1 for longs, -1 for shorts."""
+    matched = []
+    remaining = {}
+    all_syms = set(opens_map.keys()) | set(closes_map.keys())
+    for sym in all_syms:
+        sym_opens = _aggregate_fills(opens_map.get(sym, []))
+        sym_closes = _aggregate_fills(closes_map.get(sym, []))
+        open_queue = list(sym_opens)
+        for close in sym_closes:
+            close_qty = close["total_qty"]
+            while close_qty > 0 and open_queue:
+                o = open_queue[0]
+                match_qty = min(o["total_qty"], close_qty)
+                matched.append({
+                    "symbol": sym,
+                    "entry_date": o["date"],
+                    "entry_price": o["avg_price"],
+                    "qty": int(match_qty) * qty_sign,
+                    "close_date": close["date"],
+                    "close_price": close["avg_price"],
+                })
+                o["total_qty"] -= match_qty
+                close_qty -= match_qty
+                if o["total_qty"] <= 0:
+                    open_queue.pop(0)
+        remaining[sym] = [(o, qty_sign) for o in open_queue if o["total_qty"] > 0]
+    return matched, remaining

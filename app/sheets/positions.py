@@ -1,0 +1,65 @@
+"""Positions sheet builder."""
+
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
+
+from app.theme import TEXT_HEADER, apply_dark_theme, add_pnl_conditional_formatting
+
+
+def build_positions_sheet(wb, open_symbols: list[str], n: int):
+    """Build the all-formula Positions sheet. n = last Trade_Log data row."""
+    ws = wb.create_sheet("Positions")
+    headers = [
+        "Symbol", "Net Qty", "Avg Entry", "Current Price", "Market Value",
+        "Cost Basis", "Unrealized P&L", "Unrealized %", "Realized P&L", "Total P&L",
+    ]
+    for c, h in enumerate(headers, 1):
+        ws.cell(row=1, column=c, value=h)
+
+    for i, sym in enumerate(open_symbols, 2):
+        r = i
+        ws.cell(row=r, column=1, value=sym)
+        ws.cell(row=r, column=2,
+                value=f'=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*(Trade_Log!N$2:N${n}="")*Trade_Log!D$2:D${n})')
+        ws.cell(row=r, column=3,
+                value=(f'=IF(B{r}=0,0,SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})'
+                       f'*(Trade_Log!N$2:N${n}="")*Trade_Log!C$2:C${n}'
+                       f'*Trade_Log!D$2:D${n})/B{r})'))
+        ws.cell(row=r, column=4, value=f"=IFERROR(VLOOKUP(A{r},Market_Data!A:C,3,FALSE),0)")
+        ws.cell(row=r, column=5, value=f"=B{r}*D{r}")
+        ws.cell(row=r, column=6, value=f"=B{r}*C{r}")
+        ws.cell(row=r, column=7, value=f"=E{r}-F{r}")
+        ws.cell(row=r, column=8, value=f"=IF(F{r}=0,0,G{r}/F{r})")
+        ws.cell(row=r, column=8).number_format = "0.00%"
+        ws.cell(row=r, column=9,
+                value=f"=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*Trade_Log!Q$2:Q${n})")
+        ws.cell(row=r, column=10, value=f"=G{r}+I{r}")
+
+    last_data = 1 + len(open_symbols)
+
+    for r in range(2, last_data + 1):
+        for col in (3, 4, 5, 6, 7, 9, 10):
+            ws.cell(row=r, column=col).number_format = "#,##0.00"
+
+    # Totals row
+    tr = last_data + 1
+    ws.cell(row=tr, column=1, value="TOTAL")
+    ws.cell(row=tr, column=1).font = Font(name="Consolas", size=11, color=TEXT_HEADER, bold=True)
+    for col in (5, 6, 7, 9, 10):
+        cl = get_column_letter(col)
+        ws.cell(row=tr, column=col, value=f"=SUM({cl}2:{cl}{last_data})")
+        ws.cell(row=tr, column=col).number_format = "#,##0.00"
+
+    col_widths = {
+        "A": 10, "B": 10, "C": 12, "D": 14, "E": 14,
+        "F": 14, "G": 16, "H": 14, "I": 14, "J": 14,
+    }
+    apply_dark_theme(ws, num_cols=10, data_end=tr, col_widths=col_widths)
+
+    for col in range(1, 11):
+        ws.cell(row=tr, column=col).font = Font(
+            name="Consolas", size=11, color=TEXT_HEADER, bold=True
+        )
+
+    for cl in ("G", "I", "J"):
+        add_pnl_conditional_formatting(ws, cl, 2, tr)
