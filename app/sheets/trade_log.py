@@ -21,21 +21,22 @@ def build_trade_log_sheet(wb, journal_data: list[list]) -> int:
         for c, val in enumerate(row_data, 1):
             ws.cell(row=r, column=c, value=val)
 
-        # Q: Realized P&L
-        ws.cell(row=r, column=17, value=f'=IF(N{r}="",0,(N{r}-C{r})*D{r})')
+        # Q: Realized P&L (100x multiplier for options)
+        ws.cell(row=r, column=17, value=f'=IF(N{r}="",0,(N{r}-C{r})*D{r}*IF(E{r}<>"",100,1))')
         # R: Cumulative P&L
         ws.cell(row=r, column=18, value=f"=SUMPRODUCT((A$2:A${n}>=A{r})*Q$2:Q${n})")
         # S: Win/Loss
         ws.cell(row=r, column=19,
                 value=f'=IF(N{r}="","Open",IF(Q{r}>0,"Win",IF(Q{r}<0,"Loss","Break Even")))')
         # T: % Return
-        ws.cell(row=r, column=20, value=f'=IF(N{r}="","",Q{r}/ABS(C{r}*D{r}))')
+        ws.cell(row=r, column=20, value=f'=IF(N{r}="","",Q{r}/ABS(C{r}*D{r}*IF(E{r}<>"",100,1)))')
         ws.cell(row=r, column=20).number_format = "0.00%"
 
     for r in range(2, n + 1):
         for col in (3, 8, 14, 15, 17, 18):
             ws.cell(row=r, column=col).number_format = "#,##0.00"
         ws.cell(row=r, column=1).number_format = "YYYY-MM-DD"
+        ws.cell(row=r, column=7).number_format = "YYYY-MM-DD"
         ws.cell(row=r, column=13).number_format = "YYYY-MM-DD"
 
     col_widths = {

@@ -2,7 +2,7 @@
 
 import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import date as dt_date, datetime
 
 import openpyxl
 
@@ -11,16 +11,34 @@ from app.settings import LIVE_JOURNAL_FILE
 log = logging.getLogger("journal")
 
 
+def _parse_occ_symbol(occ: str) -> dict | None:
+    """Parse OCC option symbol (e.g. 'CEG   260320C00370000').
+
+    Returns {"call_put": "Call"/"Put", "strike": float, "expiry": date} or None.
+    """
+    try:
+        tail = occ[-15:]  # YYMMDD + C/P + 8 strike digits
+        expiry = dt_date(2000 + int(tail[0:2]), int(tail[2:4]), int(tail[4:6]))
+        call_put = "Call" if tail[6] == "C" else "Put"
+        strike = int(tail[7:15]) / 1000
+        return {"call_put": call_put, "strike": strike, "expiry": expiry}
+    except (ValueError, IndexError):
+        return None
+
+
 def extract_symbols(journal_data: list[list]) -> list[str]:
     """Unique ticker symbols from column B."""
     return sorted({row[1] for row in journal_data[1:] if row[1] is not None})
 
 
 def extract_open_symbols(journal_data: list[list]) -> list[str]:
-    """Symbols with at least one open position (column N empty)."""
+    """Symbols with at least one open equity position (column N empty).
+
+    Excludes options (column E populated) since yfinance can't price them.
+    """
     syms = set()
     for row in journal_data[1:]:
-        if row[1] is not None and row[13] is None:
+        if row[1] is not None and row[13] is None and row[4] is None:
             syms.add(row[1])
     return sorted(syms)
 
@@ -45,8 +63,6 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
     Short positions use negative quantity so Excel formulas work correctly.
     Uses FIFO matching per symbol per direction. Sorted by date descending.
     """
-    from datetime import date as dt_date
-
     headers = [
         "Date", "Ticker", "Entry", "Qty", "Option", "DTE", "Expiry", "SL",
         "Strategy", "Rationale", "\u2b50", "Notes",
@@ -65,15 +81,16 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
     short_closes: dict[str, list] = defaultdict(list)
 
     for t in sorted(relevant, key=lambda x: x.executed_at):
-        sym = t.underlying_symbol
+        is_option = t.instrument_type.value == "Equity Option"
+        key = t.symbol if is_option else t.underlying_symbol
         if t.transaction_sub_type == "Buy to Open":
-            long_opens[sym].append(t)
+            long_opens[key].append(t)
         elif t.transaction_sub_type == "Sell to Close":
-            long_closes[sym].append(t)
+            long_closes[key].append(t)
         elif t.transaction_sub_type == "Sell to Open":
-            short_opens[sym].append(t)
+            short_opens[key].append(t)
         elif t.transaction_sub_type == "Buy to Close":
-            short_closes[sym].append(t)
+            short_closes[key].append(t)
 
     long_matched, long_remaining = _fifo_match(long_opens, long_closes, +1)
     short_matched, short_remaining = _fifo_match(short_opens, short_closes, -1)
@@ -94,9 +111,16 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
                 entry_date = sd
             row = [None] * 16
             row[0] = datetime(entry_date.year, entry_date.month, entry_date.day)
-            row[1] = sym
+            row[1] = o["symbol"]
             row[2] = o["avg_price"]
             row[3] = int(o["total_qty"]) * qty_sign
+            occ = o.get("occ_symbol")
+            if occ:
+                parsed = _parse_occ_symbol(occ)
+                if parsed:
+                    row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
+                    row[5] = (parsed["expiry"] - entry_date).days
+                    row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
             data_rows.append(row)
 
     # Closed round-trips
@@ -112,7 +136,15 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
         close_date = m["close_date"]
         row[12] = datetime(close_date.year, close_date.month, close_date.day)
         row[13] = m["close_price"]
-        row[14] = (m["close_price"] - m["entry_price"]) * m["qty"]
+        multiplier = 100 if m.get("occ_symbol") else 1
+        row[14] = (m["close_price"] - m["entry_price"]) * m["qty"] * multiplier
+        occ = m.get("occ_symbol")
+        if occ:
+            parsed = _parse_occ_symbol(occ)
+            if parsed:
+                row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
+                row[5] = (parsed["expiry"] - entry_date).days
+                row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
         data_rows.append(row)
 
     data_rows.sort(key=lambda r: r[0], reverse=True)
@@ -128,10 +160,12 @@ def _aggregate_fills(fill_list):
     """Group fills by (symbol, txn_date) and return aggregated entries."""
     grouped: dict[tuple, dict] = {}
     for t in fill_list:
-        key = (t.underlying_symbol, t.transaction_date)
+        is_option = t.instrument_type.value == "Equity Option"
+        key = (t.symbol, t.transaction_date)
         if key not in grouped:
             grouped[key] = {
                 "symbol": t.underlying_symbol,
+                "occ_symbol": t.symbol if is_option else None,
                 "date": t.transaction_date,
                 "executed_at": t.executed_at,
                 "total_cost": 0.0,
@@ -166,7 +200,8 @@ def _fifo_match(opens_map, closes_map, qty_sign: int):
                 o = open_queue[0]
                 match_qty = min(o["total_qty"], close_qty)
                 matched.append({
-                    "symbol": sym,
+                    "symbol": o["symbol"],
+                    "occ_symbol": o.get("occ_symbol"),
                     "entry_date": o["date"],
                     "entry_price": o["avg_price"],
                     "qty": int(match_qty) * qty_sign,
