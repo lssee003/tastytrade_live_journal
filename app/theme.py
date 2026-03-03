@@ -77,7 +77,8 @@ def apply_dark_theme(ws, header_row=1, data_start=2, data_end=None, num_cols=Non
                     max_len = max(max_len, len(str(val)))
             ws.column_dimensions[get_column_letter(col)].width = min(max(max_len + 3, 10), 30)
 
-    # Freeze top row & set tab color
+    # Hide gridlines, freeze top row & set tab color
+    ws.sheet_view.showGridLines = False
     ws.freeze_panes = f"A{data_start}"
     ws.sheet_properties.tabColor = COLOR_BLUE
 

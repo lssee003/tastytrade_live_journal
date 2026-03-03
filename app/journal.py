@@ -43,6 +43,35 @@ def extract_open_symbols(journal_data: list[list]) -> list[str]:
     return sorted(syms)
 
 
+def read_manual_columns() -> dict[tuple, tuple]:
+    """Read user-entered manual columns from existing Trade_Log sheet.
+
+    Returns a dict keyed by (Date, Ticker, Entry, Qty, Option) mapping to
+    (SL, Strategy, Rationale, Star, Notes) values.  Returns empty dict if
+    the file doesn't exist or has no manual data.
+    """
+    if not LIVE_JOURNAL_FILE.exists():
+        return {}
+
+    wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
+    if "Trade_Log" not in wb.sheetnames:
+        wb.close()
+        return {}
+
+    ws = wb["Trade_Log"]
+    manual: dict[tuple, tuple] = {}
+    for row in ws.iter_rows(min_row=2, max_col=13, values_only=True):
+        # Columns A-E form the key (Date, Ticker, Entry, Qty, Option)
+        key = (row[0], row[1], row[2], row[3], row[4])
+        # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12)
+        vals = (row[7], row[9], row[10], row[11], row[12])
+        if any(v is not None for v in vals):
+            manual[key] = vals
+    wb.close()
+    log.info("Read %d manual entries from existing Trade_Log", len(manual))
+    return manual
+
+
 def read_symbols_from_live_journal() -> list[str]:
     """Read ticker symbols from Market_Data sheet of an existing live_journal."""
     wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)

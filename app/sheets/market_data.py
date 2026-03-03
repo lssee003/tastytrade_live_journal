@@ -35,6 +35,6 @@ def build_market_data_sheet(wb, market_data: dict):
 
     col_widths = {
         "A": 10, "B": 22, "C": 14, "D": 14,
-        "E": 14, "F": 12, "G": 12, "H": 20,
+        "E": 16, "F": 12, "G": 12, "H": 20,
     }
     apply_dark_theme(ws, num_cols=8, data_end=last, col_widths=col_widths)

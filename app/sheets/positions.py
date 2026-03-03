@@ -20,10 +20,10 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int):
         r = i
         ws.cell(row=r, column=1, value=sym)
         ws.cell(row=r, column=2,
-                value=f'=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*(Trade_Log!N$2:N${n}="")*Trade_Log!D$2:D${n})')
+                value=f'=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*(Trade_Log!O$2:O${n}="")*Trade_Log!D$2:D${n})')
         ws.cell(row=r, column=3,
                 value=(f'=IF(B{r}=0,0,SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})'
-                       f'*(Trade_Log!N$2:N${n}="")*Trade_Log!C$2:C${n}'
+                       f'*(Trade_Log!O$2:O${n}="")*Trade_Log!C$2:C${n}'
                        f'*Trade_Log!D$2:D${n})/B{r})'))
         ws.cell(row=r, column=4, value=f"=IFERROR(VLOOKUP(A{r},Market_Data!A:C,3,FALSE),0)")
         ws.cell(row=r, column=5, value=f"=B{r}*D{r}")
@@ -32,7 +32,7 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int):
         ws.cell(row=r, column=8, value=f"=IF(F{r}=0,0,G{r}/F{r})")
         ws.cell(row=r, column=8).number_format = "0.00%"
         ws.cell(row=r, column=9,
-                value=f"=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*Trade_Log!Q$2:Q${n})")
+                value=f"=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*Trade_Log!R$2:R${n})")
         ws.cell(row=r, column=10, value=f"=G{r}+I{r}")
 
     last_data = 1 + len(open_symbols)
@@ -51,8 +51,8 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int):
         ws.cell(row=tr, column=col).number_format = "#,##0.00"
 
     col_widths = {
-        "A": 10, "B": 10, "C": 12, "D": 14, "E": 14,
-        "F": 14, "G": 16, "H": 14, "I": 14, "J": 14,
+        "A": 10, "B": 10, "C": 14, "D": 16, "E": 16,
+        "F": 14, "G": 18, "H": 14, "I": 14, "J": 14,
     }
     apply_dark_theme(ws, num_cols=10, data_end=tr, col_widths=col_widths)
 
