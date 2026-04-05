@@ -11,8 +11,8 @@ from pathlib import Path
 
 from app.settings import LIVE_JOURNAL_FILE, ET, load_config, create_session
 from app.api import fetch_portfolio_data, fetch_market_data
-from app.journal import build_journal_from_api, extract_symbols, read_symbols_from_live_journal
-from app.excel import create_live_journal, update_market_data_only
+from app.journal import build_journal_from_api, extract_symbols
+from app.excel import create_live_journal
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,20 +33,15 @@ def is_market_hours() -> bool:
 
 
 def run_scheduler(args):
-    """Run APScheduler to refresh Market_Data every 15 min during market hours."""
+    """Run APScheduler to do a full refresh every 15 min during market hours."""
     from apscheduler.schedulers.blocking import BlockingScheduler
 
     def job():
         if not is_market_hours():
             log.info("Market closed — skipping refresh")
             return
-        if not LIVE_JOURNAL_FILE.exists():
-            log.info("No live_journal.xlsx — run without --schedule first")
-            return
-        log.info("Refreshing market data...")
-        symbols = read_symbols_from_live_journal()
-        market_data = fetch_market_data(symbols)
-        update_market_data_only(market_data)
+        log.info("Running full refresh...")
+        asyncio.run(run_journal_update(args))
 
     scheduler = BlockingScheduler()
     scheduler.add_job(job, "interval", minutes=15)
@@ -133,6 +128,8 @@ def main():
     parser = argparse.ArgumentParser(description="Tastytrade Live Trade Journal")
     parser.add_argument("--schedule", action="store_true",
                         help="Auto-refresh Market_Data every 15 min during market hours")
+    parser.add_argument("--refresh", action="store_true",
+                        help="One-shot full refresh (for launchd): API + market data + rebuild")
     parser.add_argument("--sandbox", action="store_true",
                         help="Use Tastytrade sandbox/certification environment")
     parser.add_argument("--rebuild", action="store_true",
@@ -145,7 +142,9 @@ def main():
         init_git()
         return
 
-    if args.schedule:
+    if args.refresh:
+        asyncio.run(run_journal_update(args))
+    elif args.schedule:
         run_scheduler(args)
     else:
         asyncio.run(run_journal_update(args))

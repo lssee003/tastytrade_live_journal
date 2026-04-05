@@ -17,6 +17,9 @@ __pycache__/
 .vscode/
 *.swp
 
+# Logs
+logs/
+
 # OS
 .DS_Store
 ~$*

@@ -19,7 +19,9 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
     account = await Account.get(session, account_number=account_number)
     balances = await account.get_balances(session)
     positions = await account.get_positions(session, include_marks=True)
-    history = await account.get_history(session, per_page=250, page_offset=None)
+    sd = dt_date.fromisoformat(start_date) if start_date else None
+    history = await account.get_history(session, per_page=250, page_offset=None,
+                                        start_date=sd)
     trades = [t for t in history if t.transaction_type == "Trade"]
 
     starting_nlv = float(balances.net_liquidating_value)

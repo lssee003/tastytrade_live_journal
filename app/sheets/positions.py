@@ -6,8 +6,8 @@ from openpyxl.utils import get_column_letter
 from app.theme import TEXT_HEADER, apply_dark_theme, add_pnl_conditional_formatting
 
 
-def build_positions_sheet(wb, open_symbols: list[str], n: int):
-    """Build the all-formula Positions sheet. n = last Trade_Log data row."""
+def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None):
+    """Build the Positions sheet. n = last Trade_Log data row."""
     ws = wb.create_sheet("Positions")
     headers = [
         "Symbol", "Net Qty", "Avg Entry", "Current Price", "Market Value",
@@ -25,7 +25,8 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int):
                 value=(f'=IF(B{r}=0,0,SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})'
                        f'*(Trade_Log!O$2:O${n}="")*Trade_Log!C$2:C${n}'
                        f'*Trade_Log!D$2:D${n})/B{r})'))
-        ws.cell(row=r, column=4, value=f"=IFERROR(VLOOKUP(A{r},Market_Data!A:C,3,FALSE),0)")
+        price = market_data.get(sym, {}).get("price", 0) if market_data else 0
+        ws.cell(row=r, column=4, value=price)
         ws.cell(row=r, column=5, value=f"=B{r}*D{r}")
         ws.cell(row=r, column=6, value=f"=B{r}*C{r}")
         ws.cell(row=r, column=7, value=f"=E{r}-F{r}")

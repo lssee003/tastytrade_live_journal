@@ -37,10 +37,12 @@ def reopen_in_excel(path: Path):
         if not (exists process "Microsoft Excel") then return
     end tell
     tell application "Microsoft Excel"
+        set display alerts to false
         if exists workbook "{filename}" then
             close workbook "{filename}" saving no
             open POSIX file "{abs_path}"
         end if
+        set display alerts to true
     end tell
     '''
     try:

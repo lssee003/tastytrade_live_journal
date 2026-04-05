@@ -37,7 +37,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
             key = (row_data[0], row_data[1], row_data[2], row_data[3], row_data[4])
             saved = manual_data.get(key)
             if saved:
-                for col, val in zip((8, 10, 11, 12, 13), saved):
+                for col, val in zip((8, 10, 11, 12, 13, 17), saved):
                     if val is not None:
                         ws.cell(row=r, column=col, value=val)
 

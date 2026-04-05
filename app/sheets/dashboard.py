@@ -15,7 +15,6 @@ from datetime import datetime, timedelta
 from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.series import DataPoint
-from openpyxl.drawing.fill import PatternFillProperties, ColorChoice
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -49,13 +48,11 @@ _COL_WIDTHS = {
     "M": 16, "N": 16,   # Panel 5 (Risk Calculator)
 }
 
-# Chart sizing
-_EQUITY_WIDTH = 18   # cm
-_EQUITY_HEIGHT = 11  # cm
-_MONTHLY_WIDTH = 12  # cm
-_MONTHLY_HEIGHT = 11 # cm
-_WINLOSS_WIDTH = 10  # cm
-_WINLOSS_HEIGHT = 11 # cm
+# Chart sizing (fitted to column spans)
+_CHART_HEIGHT = 7     # cm — fits rows 9-24
+_EQUITY_WIDTH = 14    # cm — spans A-E
+_MONTHLY_WIDTH = 9    # cm — spans G-J
+_WINLOSS_WIDTH = 6    # cm — spans L-N
 
 # KPI card accent colors
 _KPI_ACCENTS = [COLOR_GREEN, COLOR_BLUE, "CE9178", TEXT_HEADER]
@@ -398,9 +395,9 @@ def _build_equity_chart(ws, equity_points):
         ws.cell(row=r, column=eq + 1).number_format = "$#,##0.00"
 
     chart = LineChart()
-    chart.style = 36
+    chart.visible_cells_only = False
     chart.width = _EQUITY_WIDTH
-    chart.height = _EQUITY_HEIGHT
+    chart.height = _CHART_HEIGHT
     chart.legend = None
     chart.title = "EQUITY CURVE"
 
@@ -409,11 +406,8 @@ def _build_equity_chart(ws, equity_points):
     cat_ref = Reference(ws, min_col=eq, min_row=2, max_row=last_row)
     chart.set_categories(cat_ref)
 
-    # Populate caches for immediate rendering
-    series = chart.series[0]
-    _populate_series_cache(series, equity_points)
-
     # Style the line
+    series = chart.series[0]
     series.graphicalProperties.line.solidFill = COLOR_BLUE
     series.graphicalProperties.line.width = 28000
     series.smooth = True
@@ -449,9 +443,9 @@ def _build_monthly_pnl_chart(ws, monthly_data):
         ws.cell(row=r, column=mc + 1).number_format = "$#,##0.00"
 
     chart = BarChart()
-    chart.style = 36
+    chart.visible_cells_only = False
     chart.width = _MONTHLY_WIDTH
-    chart.height = _MONTHLY_HEIGHT
+    chart.height = _CHART_HEIGHT
     chart.legend = None
     chart.title = "MONTHLY P&L"
 
@@ -471,8 +465,10 @@ def _build_monthly_pnl_chart(ws, monthly_data):
     # Axes
     chart.x_axis.title = None
     chart.x_axis.delete = False
+    chart.x_axis.axPos = "b"
     chart.y_axis.title = None
     chart.y_axis.delete = False
+    chart.y_axis.axPos = "l"
     chart.y_axis.numFmt = "$#,##0"
 
     ws.add_chart(chart, "G9")
@@ -501,9 +497,9 @@ def _build_winloss_chart(ws, journal_data, n):
         ws.cell(row=2 + i, column=wc + 1, value=val)
 
     chart = BarChart()
-    chart.style = 36
+    chart.visible_cells_only = False
     chart.width = _WINLOSS_WIDTH
-    chart.height = _WINLOSS_HEIGHT
+    chart.height = _CHART_HEIGHT
     chart.legend = None
     chart.title = "WIN / LOSS"
 
@@ -525,41 +521,14 @@ def _build_winloss_chart(ws, journal_data, n):
 
     chart.x_axis.title = None
     chart.x_axis.delete = False
+    chart.x_axis.axPos = "b"
     chart.y_axis.title = None
     chart.y_axis.delete = False
+    chart.y_axis.axPos = "l"
     chart.y_axis.numFmt = "#,##0"
 
     ws.add_chart(chart, "L9")
 
-
-def _populate_series_cache(series, equity_points):
-    """Embed cached values in chart XML for immediate rendering."""
-    from openpyxl.chart.data_source import NumData, NumVal, StrData, StrVal, StrRef
-
-    num_pts = len(equity_points)
-
-    val_cache = NumData(ptCount=num_pts)
-    val_cache.pt = [
-        NumVal(idx=i, v=str(val))
-        for i, (_, val) in enumerate(equity_points)
-    ]
-    series.val.numRef.numCache = val_cache
-
-    cat_cache = StrData(ptCount=num_pts)
-    cat_cache.pt = [
-        StrVal(idx=i, v=label)
-        for i, (label, _) in enumerate(equity_points)
-    ]
-    col_letter = get_column_letter(_EQ_COL)
-    series.cat.strRef = StrRef(
-        f="'{ws_name}'!${col}$2:${col}${last}".format(
-            ws_name="Dashboard",
-            col=col_letter,
-            last=1 + num_pts,
-        ),
-    )
-    series.cat.strRef.strCache = cat_cache
-    series.cat.numRef = None
 
 
 # ─── Band 3: Detail Panels ──────────────────────────────────────────────────
@@ -649,7 +618,7 @@ def _write_streaks_panel(ws, streak_data, drawdown_data):
 
 
 def _write_risk_panel(ws):
-    """Write Risk Calculator panel at M27:N33 (compressed 2-column layout)."""
+    """Write Risk Calculator panel at M27:N35 (compressed 2-column layout)."""
     r = _PANEL_ROW
     _panel_header(ws, r, 13, "RISK CALCULATOR", "DCDCAA")
 
@@ -665,12 +634,20 @@ def _write_risk_panel(ws):
     _metric_row(ws, r + 3, 13, "Risk / Share",
                 f"=IF(N{r + 1}>N{r + 2},N{r + 1}-N{r + 2},0)", idx=2)
 
-    # Rows 31-33: 1%/2%/3% risk = NLV * pct (NLV is in Account panel B28)
+    # Rows 31-33: Dollar risk amount + shares for 1%/2%/3%
     nlv_ref = f"B{_PANEL_ROW + 2}"
-    risks = [("1% Risk", 0.01), ("2% Risk", 0.02), ("3% Risk", 0.03)]
-    for i, (label, pct) in enumerate(risks):
-        _metric_row(ws, r + 4 + i, 13, label, f"={nlv_ref}*{pct}",
-                    num_fmt="$#,##0.00", idx=i + 1)
+    risk_per_share = f"N{r + 3}"
+    risks = [(1, 0.01), (2, 0.02), (3, 0.03)]
+    for i, (pct_label, pct) in enumerate(risks):
+        row = r + 4 + i * 2
+        # Dollar risk amount
+        _metric_row(ws, row, 13, f"{pct_label}% Risk", f"={nlv_ref}*{pct}",
+                    num_fmt="$#,##0.00", idx=i * 2)
+        # Shares to buy
+        dollar_ref = f"N{row}"
+        formula = f"=IF({risk_per_share}=0,0,FLOOR({dollar_ref}/{risk_per_share},1))"
+        _metric_row(ws, row + 1, 13, f"  Shares", formula,
+                    num_fmt="#,##0", idx=i * 2 + 1)
 
 
 def _input_cell(ws, row, col, num_fmt="$#,##0.00"):
@@ -699,7 +676,7 @@ def _apply_layout(ws):
 
     # Detail panel row heights
     ws.row_dimensions[_PANEL_ROW].height = 28  # header row
-    for r in range(_PANEL_ROW + 1, _PANEL_ROW + 7):
+    for r in range(_PANEL_ROW + 1, _PANEL_ROW + 10):
         ws.row_dimensions[r].height = 24
 
     # Section header rows
