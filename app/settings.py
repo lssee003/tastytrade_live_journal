@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 log = logging.getLogger("journal")
 
-LIVE_JOURNAL_FILE = Path("live_journal.xlsx")
+LIVE_JOURNAL_FILE = Path("/Users/you/Library/CloudStorage/OneDrive-Personal/live_journal.xlsx")
 CONFIG_FILE = Path("config/config.json")
 ET = ZoneInfo("America/New_York")
 

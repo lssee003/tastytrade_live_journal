@@ -6,12 +6,14 @@ from openpyxl.utils import get_column_letter
 from app.theme import TEXT_HEADER, apply_dark_theme, add_pnl_conditional_formatting
 
 
-def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None):
+def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None, stop_orders: dict = None):
     """Build the Positions sheet. n = last Trade_Log data row."""
     ws = wb.create_sheet("Positions")
+    stop_orders = stop_orders or {}
     headers = [
         "Symbol", "Net Qty", "Avg Entry", "Current Price", "Market Value",
         "Cost Basis", "Unrealized P&L", "Unrealized %", "Realized P&L", "Total P&L",
+        "Stop Loss", "$ At Risk",
     ]
     for c, h in enumerate(headers, 1):
         ws.cell(row=1, column=c, value=h)
@@ -35,12 +37,22 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict
         ws.cell(row=r, column=9,
                 value=f"=SUMPRODUCT((Trade_Log!B$2:B${n}=A{r})*Trade_Log!R$2:R${n})")
         ws.cell(row=r, column=10, value=f"=G{r}+I{r}")
+        stop_price = stop_orders.get(sym)
+        ws.cell(row=r, column=11, value=stop_price if stop_price else "—")
+        # $ At Risk = (Stop - Current Price) × Qty  (negative = loss if stopped out)
+        if stop_price:
+            ws.cell(row=r, column=12, value=f"=(K{r}-D{r})*B{r}")
+        else:
+            ws.cell(row=r, column=12, value="—")
 
     last_data = 1 + len(open_symbols)
 
     for r in range(2, last_data + 1):
         for col in (3, 4, 5, 6, 7, 9, 10):
             ws.cell(row=r, column=col).number_format = "#,##0.00"
+        if stop_orders.get(open_symbols[r - 2]):
+            ws.cell(row=r, column=11).number_format = "#,##0.00"
+            ws.cell(row=r, column=12).number_format = "#,##0.00"
 
     # Totals row
     tr = last_data + 1
@@ -54,13 +66,14 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict
     col_widths = {
         "A": 10, "B": 10, "C": 14, "D": 16, "E": 16,
         "F": 14, "G": 18, "H": 14, "I": 14, "J": 14,
+        "K": 12, "L": 14,
     }
-    apply_dark_theme(ws, num_cols=10, data_end=tr, col_widths=col_widths)
+    apply_dark_theme(ws, num_cols=12, data_end=tr, col_widths=col_widths)
 
-    for col in range(1, 11):
+    for col in range(1, 13):
         ws.cell(row=tr, column=col).font = Font(
             name="Consolas", size=11, color=TEXT_HEADER, bold=True
         )
 
-    for cl in ("G", "I", "J"):
+    for cl in ("G", "I", "J", "L"):
         add_pnl_conditional_formatting(ws, cl, 2, tr)

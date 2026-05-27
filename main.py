@@ -92,7 +92,7 @@ async def run_journal_update(args):
         "current_nlv": portfolio["current_nlv"],
         "cash": portfolio["cash"],
     }
-    create_live_journal(journal_data, market_data, account_data)
+    create_live_journal(journal_data, market_data, account_data, portfolio["stop_orders"])
 
 
 def init_git():

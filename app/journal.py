@@ -61,8 +61,8 @@ def read_manual_columns() -> dict[tuple, tuple]:
     ws = wb["Trade_Log"]
     manual: dict[tuple, tuple] = {}
     for row in ws.iter_rows(min_row=2, max_col=17, values_only=True):
-        # Columns A-E form the key (Date, Ticker, Entry, Qty, Option)
-        key = (row[0], row[1], row[2], row[3], row[4])
+        # Key excludes Qty so partial-profit splits still match manual data
+        key = (row[0], row[1], row[2], row[4])  # Date, Ticker, Entry, Option
         # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12), Q=AAR(16)
         vals = (row[7], row[9], row[10], row[11], row[12], row[16])
         if any(v is not None for v in vals):

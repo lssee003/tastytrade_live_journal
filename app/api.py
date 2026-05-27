@@ -8,13 +8,14 @@ log = logging.getLogger("journal")
 
 
 async def fetch_portfolio_data(session, account_number: str, start_date: str | None = None) -> dict:
-    """Fetch positions, balances, and trade history from the tastytrade API.
+    """Fetch positions, balances, trade history, and live stop orders from the tastytrade API.
 
     If start_date is given (YYYY-MM-DD), attempts to fetch the BOD balance
     snapshot for that date to use as starting capital.
     """
     from datetime import date as dt_date
     from tastytrade import Account
+    from tastytrade.order import OrderType
 
     account = await Account.get(session, account_number=account_number)
     balances = await account.get_balances(session)
@@ -23,6 +24,27 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
     history = await account.get_history(session, per_page=250, page_offset=None,
                                         start_date=sd)
     trades = [t for t in history if t.transaction_type == "Trade"]
+
+    # Fetch live stop/stop-limit orders and build {underlying_symbol: stop_price}
+    stop_orders = {}
+    try:
+        live_orders = await account.get_live_orders(session)
+        stop_types = {OrderType.STOP, OrderType.STOP_LIMIT}
+        for order in live_orders:
+            if order.order_type not in stop_types or order.status.value != "Live":
+                continue
+            sym = order.underlying_symbol
+            # Stop price is in stop_trigger (string), not price
+            raw = order.stop_trigger or order.price
+            if raw is None:
+                continue
+            price = float(raw)
+            # Keep the highest stop price if multiple orders exist for same symbol
+            if sym not in stop_orders or price > stop_orders[sym]:
+                stop_orders[sym] = price
+        log.info("  Stop orders: %d active", len(stop_orders))
+    except Exception as e:
+        log.warning("Could not fetch live orders: %s", e)
 
     starting_nlv = float(balances.net_liquidating_value)
     if start_date:
@@ -42,6 +64,7 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
         "cash": float(balances.cash_balance),
         "positions": positions,
         "trades": trades,
+        "stop_orders": stop_orders,
     }
 
 

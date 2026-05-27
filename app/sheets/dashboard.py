@@ -543,9 +543,9 @@ def _write_account_panel(ws, account_data):
         ("Starting Capital", account_data["nlv"]),
         ("Current NLV",      account_data["current_nlv"]),
         ("Cash Balance",     account_data["cash"]),
-        ("Realized P&L",     "=SUM(Trade_Log!R:R)"),
-        ("Unrealized P&L",   '=SUMIF(Positions!A:A,"<>TOTAL",Positions!G:G)'),
-        ("Total P&L",        f"=B{_PANEL_ROW + 4}+B{_PANEL_ROW + 5}"),
+        ("Realized P&L",     account_data["realized_pnl"]),
+        ("Unrealized P&L",   account_data["unrealized_pnl"]),
+        ("Total P&L",        account_data["total_pnl"]),
     ]
     for i, (label, val) in enumerate(metrics):
         _metric_row(ws, _PANEL_ROW + 1 + i, 1, label, val,
@@ -554,7 +554,7 @@ def _write_account_panel(ws, account_data):
 
 
 def _write_stats_panel(ws, n):
-    """Write Trade Statistics panel at D27:E33."""
+    """Write Trade Statistics panel at D27:E34."""
     _panel_header(ws, _PANEL_ROW, 4, "TRADE STATISTICS", COLOR_GREEN)
     r = _PANEL_ROW
     stats = [
@@ -566,10 +566,22 @@ def _write_stats_panel(ws, n):
         ("Avg Hold (days)",
          f'=IFERROR(SUMPRODUCT((Trade_Log!O$2:O${n}<>"")*1*(Trade_Log!N$2:N${n}-Trade_Log!A$2:A${n}))/COUNTIF(Trade_Log!O$2:O${n},"<>"),0)',
          "0.0"),
+        ("\u26a0 Missing SL",
+         f'=COUNTIFS(Trade_Log!N$2:N${n},"",Trade_Log!H$2:H${n},"")',
+         "#,##0"),
     ]
     for i, (label, formula, fmt) in enumerate(stats):
         _metric_row(ws, r + 1 + i, 4, label, formula, num_fmt=fmt, idx=i)
     add_pnl_conditional_formatting(ws, "E", r + 2, r + 2)
+
+    # Red font on Missing SL count when > 0
+    from openpyxl.formatting.rule import CellIsRule
+    missing_sl_cell = f"E{r + 7}"
+    ws.conditional_formatting.add(
+        missing_sl_cell,
+        CellIsRule(operator="greaterThan", formula=["0"],
+                   font=Font(name="Consolas", size=10, color=COLOR_RED, bold=True)),
+    )
 
 
 def _write_performance_panel(ws, n):
