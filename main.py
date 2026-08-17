@@ -94,6 +94,10 @@ async def run_journal_update(args):
     }
     create_live_journal(journal_data, market_data, account_data, portfolio["stop_orders"])
 
+    # Prompt for any new trades missing journal entries
+    from app.prompt import prompt_new_trades
+    prompt_new_trades()
+
 
 def init_git():
     """Initialize a git repo with a sensible .gitignore."""

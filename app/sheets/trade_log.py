@@ -1,9 +1,49 @@
 """Trade_Log sheet builder."""
 
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.worksheet.datavalidation import DataValidation
 
 from app.theme import apply_dark_theme, add_pnl_conditional_formatting
+
+# Cycling accent colors for tag runs (Bloomberg-friendly palette)
+_TAG_COLORS = ["4EC9B0", "569CD6", "C586C0", "CE9178", "DCDCAA", "9CDCFE"]
+_SEP_COLOR = "505050"
+
+# Strategy pill definitions: bg (dark fill), fg (bright text)
+STRATEGIES = {
+    "BREAKOUT"              :   ("1A3A5C", "4FC3F7"),
+    "10MA"                  :   ("3A1A5C", "CE93D8"),
+    "20MA"                  :   ("3A2800", "FFB74D"),
+    "50MA"                  :   ("3A2800", "FFB74D"),
+    "U&R"                   :   ("0A3333", "4EC9B0"),
+    "EP"                    :   ("1A3A1A", "A5D6A7"),
+    "DELAYED EP"            :   ("3A1515", "EF9A9A"),
+    "PARA SHORT"            :   ("003A18", "69F0AE"),
+    "PARA LONG"             :   ("3A0000", "EF5350"),
+    "OVERSOLD BOUNCE"       :   ("162A3A", "9CDCFE"),
+    "WEDGE POP"             :   ("2A1A3A", "C586C0"),
+    "OPTIONS"               :   ("1A2A0A", "DCDCAA"),
+    "EQUITY LONG"           :   ("003A22", "4EC9B0"),
+    "EQUITY SHORT"          :   ("3A0011", "F48FB1"),
+}
+STRATEGY_LIST = list(STRATEGIES.keys())
+
+
+def _to_pills(text: str) -> "CellRichText | str":
+    """Format comma-separated rationale as colored rich-text tags separated by ·"""
+    parts = [p.strip() for p in text.split(',') if p.strip()]
+    if len(parts) <= 1:
+        return text
+    blocks = []
+    for i, part in enumerate(parts):
+        if i > 0:
+            blocks.append(TextBlock(InlineFont(color=_SEP_COLOR), "  ·  "))
+        color = _TAG_COLORS[i % len(_TAG_COLORS)]
+        blocks.append(TextBlock(InlineFont(rFont="Consolas", color=color), part))
+    return CellRichText(*blocks)
 
 
 def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None = None, stop_orders: dict | None = None) -> int:
@@ -38,7 +78,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         # Restore user-entered manual columns (SL H, Strategy J, Rationale K, Star L, Notes M)
         is_open = row_data[12] is None  # no closing date
         if manual_data:
-            key = (row_data[0], row_data[1], row_data[2], row_data[4])  # Date, Ticker, Entry, Option
+            key = (row_data[0], row_data[1], row_data[4])  # Date, Ticker, Option
             saved = manual_data.get(key)
             if saved:
                 for col, val in zip((8, 10, 11, 12, 13, 17), saved):
@@ -46,6 +86,11 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
                         continue  # never restore SL for closed positions
                     if val is not None:
                         ws.cell(row=r, column=col, value=val)
+
+        # Rationale: format as pills
+        rationale_cell = ws.cell(row=r, column=11)
+        if rationale_cell.value:
+            rationale_cell.value = _to_pills(str(rationale_cell.value))
 
         # Auto-fill SL (col H) from live stop orders for open positions
         if is_open and stop_orders:
@@ -68,16 +113,44 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
     for r in range(2, n + 1):
         for col in (3, 8, 9, 15, 16, 18, 19):
             ws.cell(row=r, column=col).number_format = "#,##0.00"
-        ws.cell(row=r, column=1).number_format = "YYYY-MM-DD"
-        ws.cell(row=r, column=7).number_format = "YYYY-MM-DD"
-        ws.cell(row=r, column=14).number_format = "YYYY-MM-DD"
+        ws.cell(row=r, column=1).number_format = "DD-MM-YYYY"
+        ws.cell(row=r, column=7).number_format = "DD-MM-YYYY"
+        ws.cell(row=r, column=14).number_format = "DD-MM-YYYY"
 
     col_widths = {
-        "A": 12, "B": 8, "C": 10, "D": 7, "E": 14, "F": 6, "G": 12,
-        "H": 9, "I": 12, "J": 18, "K": 40, "L": 5, "M": 24, "N": 14, "O": 10,
+        "A": 11, "B": 8, "C": 10, "D": 7, "E": 11, "F": 6, "G": 10.5,
+        "H": 9, "I": 12, "J": 18, "K": 50, "L": 5, "M": 28, "N": 14, "O": 10,
         "P": 14, "Q": 24, "R": 14, "S": 16, "T": 12, "U": 10,
     }
     apply_dark_theme(ws, num_cols=21, data_end=n, col_widths=col_widths)
+
+    # Strategy column (J): dropdown + pill conditional formatting
+    if n >= 2:
+        dv = DataValidation(
+            type="list",
+            formula1='"' + ",".join(STRATEGY_LIST) + '"',
+            allow_blank=True,
+            showErrorMessage=False,
+        )
+        ws.add_data_validation(dv)
+        dv.add(f"J2:J{n}")
+
+        for strategy, (bg_hex, fg_hex) in STRATEGIES.items():
+            ws.conditional_formatting.add(
+                f"J2:J{n}",
+                FormulaRule(
+                    formula=[f'$J2="{strategy}"'],
+                    fill=PatternFill("solid", fgColor=bg_hex),
+                    font=Font(name="Consolas", size=11, color=fg_hex, bold=True),
+                ),
+            )
+
+    # Left-align Date (A) and Rationale (K) — overrides apply_dark_theme's center alignment
+    for r in range(2, n + 1):
+        ws.cell(row=r, column=1).alignment = Alignment(horizontal="left", vertical="center")
+        ws.cell(row=r, column=11).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        ws.cell(row=r, column=13).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        ws.cell(row=r, column=17).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
 
     if n >= 2:
         for col_letter in ("I", "P", "R", "S"):

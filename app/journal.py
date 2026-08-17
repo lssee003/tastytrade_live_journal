@@ -1,6 +1,7 @@
 """Journal data building from API trade history and symbol extraction."""
 
 import logging
+import re
 from collections import defaultdict
 from datetime import date as dt_date, datetime
 
@@ -43,6 +44,30 @@ def extract_open_symbols(journal_data: list[list]) -> list[str]:
     return sorted(syms)
 
 
+def _strip_pills(val) -> str | None:
+    """Convert rich-text or bracketed pill format back to plain comma-separated."""
+    if val is None:
+        return None
+    # CellRichText: extract plain text from each TextBlock
+    if not isinstance(val, str):
+        try:
+            text = ''.join(block.text if hasattr(block, 'text') else str(block) for block in val)
+        except TypeError:
+            text = str(val)
+    else:
+        text = val
+    # Rich-text pills use · as separator
+    if '·' in text:
+        parts = [p.strip() for p in text.split('·') if p.strip()]
+        return ', '.join(parts)
+    # Legacy bracket format
+    if '[' in text:
+        parts = re.findall(r'\[([^\]]+)\]', text)
+        if parts:
+            return ', '.join(parts)
+    return text
+
+
 def read_manual_columns() -> dict[tuple, tuple]:
     """Read user-entered manual columns from existing Trade_Log sheet.
 
@@ -61,10 +86,12 @@ def read_manual_columns() -> dict[tuple, tuple]:
     ws = wb["Trade_Log"]
     manual: dict[tuple, tuple] = {}
     for row in ws.iter_rows(min_row=2, max_col=17, values_only=True):
-        # Key excludes Qty so partial-profit splits still match manual data
-        key = (row[0], row[1], row[2], row[4])  # Date, Ticker, Entry, Option
+        # Key: Date + Ticker + Option only — entry price excluded because the API
+        # can compute a slightly different average across runs (multiple fills).
+        key = (row[0], row[1], row[4])  # Date, Ticker, Option
         # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12), Q=AAR(16)
-        vals = (row[7], row[9], row[10], row[11], row[12], row[16])
+        rationale = _strip_pills(row[10])
+        vals = (row[7], row[9], rationale, row[11], row[12], row[16])
         if any(v is not None for v in vals):
             manual[key] = vals
     wb.close()
@@ -119,7 +146,8 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
         for sym, entries in d.items():
             all_remaining.setdefault(sym, []).extend(entries)
 
-    data_rows: list[list] = []
+    # (sort_key, row) pairs — sort_key is executed_at for stable intra-day ordering
+    keyed_rows: list[tuple] = []
 
     # Open positions
     for sym in sorted(all_remaining.keys()):
@@ -139,7 +167,7 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
                     row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
                     row[5] = (parsed["expiry"] - entry_date).days
                     row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
-            data_rows.append(row)
+            keyed_rows.append((o["executed_at"], row))
 
     # Closed round-trips
     for m in all_matched:
@@ -163,9 +191,10 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
                 row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
                 row[5] = (parsed["expiry"] - entry_date).days
                 row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
-        data_rows.append(row)
+        keyed_rows.append((m["entry_executed_at"], row))
 
-    data_rows.sort(key=lambda r: r[0], reverse=True)
+    keyed_rows.sort(key=lambda x: x[0], reverse=True)
+    data_rows = [row for _, row in keyed_rows]
 
     log.info("Journal: %d open, %d closed (%d long, %d short)",
              sum(1 for r in data_rows if r[13] is None),
@@ -221,6 +250,7 @@ def _fifo_match(opens_map, closes_map, qty_sign: int):
                     "symbol": o["symbol"],
                     "occ_symbol": o.get("occ_symbol"),
                     "entry_date": o["date"],
+                    "entry_executed_at": o["executed_at"],
                     "entry_price": o["avg_price"],
                     "qty": int(match_qty) * qty_sign,
                     "close_date": close["date"],
