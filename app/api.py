@@ -23,7 +23,10 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
     sd = dt_date.fromisoformat(start_date) if start_date else None
     history = await account.get_history(session, per_page=250, page_offset=None,
                                         start_date=sd)
-    trades = [t for t in history if t.transaction_type == "Trade"]
+    # Include Receive Deliver so exercised/assigned options and their
+    # delivered stock legs appear (they aren't booked as "Trade").
+    trades = [t for t in history
+              if t.transaction_type in ("Trade", "Receive Deliver")]
 
     # Fetch live stop/stop-limit orders and build {underlying_symbol: stop_price}
     stop_orders = {}

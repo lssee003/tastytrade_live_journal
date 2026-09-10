@@ -128,13 +128,22 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
     for t in sorted(relevant, key=lambda x: x.executed_at):
         is_option = t.instrument_type.value == "Equity Option"
         key = t.symbol if is_option else t.underlying_symbol
-        if t.transaction_sub_type == "Buy to Open":
+        sub = t.transaction_sub_type
+        # Map option exercise/assignment legs to the closing action that
+        # settles the option position (both close at price 0):
+        #   Exercise   -> you were long  -> Sell to Close
+        #   Assignment -> you were short -> Buy to Close
+        if sub == "Exercise":
+            sub = "Sell to Close"
+        elif sub == "Assignment":
+            sub = "Buy to Close"
+        if sub == "Buy to Open":
             long_opens[key].append(t)
-        elif t.transaction_sub_type == "Sell to Close":
+        elif sub == "Sell to Close":
             long_closes[key].append(t)
-        elif t.transaction_sub_type == "Sell to Open":
+        elif sub == "Sell to Open":
             short_opens[key].append(t)
-        elif t.transaction_sub_type == "Buy to Close":
+        elif sub == "Buy to Close":
             short_closes[key].append(t)
 
     long_matched, long_remaining = _fifo_match(long_opens, long_closes, +1)
@@ -167,6 +176,7 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
                     row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
                     row[5] = (parsed["expiry"] - entry_date).days
                     row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
+            row.append(None)  # settlement marker (col 16); open legs have none
             keyed_rows.append((o["executed_at"], row))
 
     # Closed round-trips
@@ -191,6 +201,9 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
                 row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
                 row[5] = (parsed["expiry"] - entry_date).days
                 row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
+        # Settlement marker (col 16): "exercised"/"assigned"/None — drives the
+        # Win/Loss label + greying in the Trade_Log sheet, no text in Option col.
+        row.append(m.get("settlement"))
         keyed_rows.append((m["entry_executed_at"], row))
 
     keyed_rows.sort(key=lambda x: x[0], reverse=True)
@@ -217,10 +230,16 @@ def _aggregate_fills(fill_list):
                 "executed_at": t.executed_at,
                 "total_cost": 0.0,
                 "total_qty": 0.0,
+                "settlement": None,
             }
         g = grouped[key]
         qty = float(t.quantity)
-        price = float(t.price)
+        # Exercise/assignment legs carry no price — they settle the option at 0.
+        price = float(t.price) if t.price is not None else 0.0
+        if t.transaction_sub_type == "Exercise":
+            g["settlement"] = "exercised"
+        elif t.transaction_sub_type == "Assignment":
+            g["settlement"] = "assigned"
         g["total_qty"] += qty
         g["total_cost"] += qty * price
         if t.executed_at < g["executed_at"]:
@@ -255,6 +274,7 @@ def _fifo_match(opens_map, closes_map, qty_sign: int):
                     "qty": int(match_qty) * qty_sign,
                     "close_date": close["date"],
                     "close_price": close["avg_price"],
+                    "settlement": close.get("settlement"),
                 })
                 o["total_qty"] -= match_qty
                 close_qty -= match_qty

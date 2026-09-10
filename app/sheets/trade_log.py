@@ -103,9 +103,14 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         ws.cell(row=r, column=18, value=f'=IF(O{r}="",0,(O{r}-C{r})*D{r}*IF(E{r}<>"",100,1))')
         # S: Cumulative P&L (sum all closed P&L up to and including this row's date)
         ws.cell(row=r, column=19, value=f"=SUMPRODUCT((A$2:A${n}<=A{r})*R$2:R${n})")
-        # T: Win/Loss
-        ws.cell(row=r, column=20,
-                value=f'=IF(O{r}="","Open",IF(R{r}>0,"Win",IF(R{r}<0,"Loss","Break Even")))')
+        # T: Win/Loss — exercised/assigned option legs get a settlement label
+        # instead of Win/Loss (the premium isn't an independent win or loss).
+        settlement = row_data[16] if len(row_data) > 16 else None
+        if settlement:
+            ws.cell(row=r, column=20, value=settlement.capitalize())
+        else:
+            ws.cell(row=r, column=20,
+                    value=f'=IF(O{r}="","Open",IF(R{r}>0,"Win",IF(R{r}<0,"Loss","Break Even")))')
         # U: % Return
         ws.cell(row=r, column=21, value=f'=IF(O{r}="","",R{r}/ABS(C{r}*D{r}*IF(E{r}<>"",100,1)))')
         ws.cell(row=r, column=21).number_format = "0.00%"
@@ -118,7 +123,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         ws.cell(row=r, column=14).number_format = "DD-MM-YYYY"
 
     col_widths = {
-        "A": 11, "B": 8, "C": 10, "D": 7, "E": 11, "F": 6, "G": 10.5,
+        "A": 11, "B": 8, "C": 10, "D": 7, "E": 14, "F": 6, "G": 12,
         "H": 9, "I": 12, "J": 18, "K": 50, "L": 5, "M": 28, "N": 14, "O": 10,
         "P": 14, "Q": 24, "R": 14, "S": 16, "T": 12, "U": 10,
     }
@@ -155,6 +160,18 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
     if n >= 2:
         for col_letter in ("I", "P", "R", "S"):
             add_pnl_conditional_formatting(ws, col_letter, 2, n)
+
+    # Grey/mute the Win/Loss cell for exercised or assigned option legs
+    if n >= 2:
+        for label in ("Exercised", "Assigned"):
+            ws.conditional_formatting.add(
+                f"T2:T{n}",
+                FormulaRule(
+                    formula=[f'$T2="{label}"'],
+                    fill=PatternFill("solid", fgColor="242427"),
+                    font=Font(name="Consolas", size=11, color="6E6E6E", italic=True),
+                ),
+            )
 
     # Red warning on empty SL cells for open positions (no closing date in N)
     if n >= 2:
