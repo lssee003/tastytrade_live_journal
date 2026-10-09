@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 560" width="860" height="560" role="img"
+     aria-label="Jeff Sun's 3-stop playbook: Day 0 entry with three staggered stops, Day 3 consolidation to one breakeven stop, Day 4 onward trailing the 10-day MA.">
+  <!-- Redesigned from the 3-stop flowchart in jeff-sun-complete-trading-guide.html.
+       Landscape so it sits beside the Risk_Calc sheet at 100% zoom.
+       Render to PNG with assets/render.sh after editing. -->
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#6A6A70"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#F44747"/>
+    </marker>
+    <marker id="arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#DCDCAA"/>
+    </marker>
+  </defs>
+
+  <g font-family="Menlo, Consolas, monospace" fill="#D4D4D4">
+    <rect width="860" height="560" rx="12" fill="#1B1B1E" stroke="#3C3C3F"/>
+
+    <!-- Header -->
+    <text x="20" y="34" font-size="16" font-weight="700" fill="#FFFFFF">THE 3-STOP PLAYBOOK</text>
+    <text x="840" y="34" font-size="11" fill="#8A8A8E" text-anchor="end">Jeff Sun · same final stop, reached in thirds</text>
+
+    <!-- Timeline rail -->
+    <line x1="32" y1="72" x2="828" y2="72" stroke="#3C3C3F" stroke-width="2"/>
+    <circle cx="32" cy="72" r="11" fill="#1B1B1E" stroke="#DCDCAA" stroke-width="2"/>
+    <text x="32" y="76" font-size="10" font-weight="700" fill="#DCDCAA" text-anchor="middle">0</text>
+    <circle cx="312" cy="72" r="11" fill="#1B1B1E" stroke="#DCDCAA" stroke-width="2"/>
+    <text x="312" y="76" font-size="10" font-weight="700" fill="#DCDCAA" text-anchor="middle">3</text>
+    <circle cx="592" cy="72" r="11" fill="#1B1B1E" stroke="#569CD6" stroke-width="2"/>
+    <text x="592" y="76" font-size="9" font-weight="700" fill="#569CD6" text-anchor="middle">4+</text>
+
+    <g font-size="11" font-weight="700" letter-spacing="1">
+      <rect x="48" y="62" width="122" height="20" fill="#1B1B1E"/>
+      <text x="52" y="76" fill="#DCDCAA">DAY 0 · ENTRY</text>
+      <rect x="328" y="62" width="164" height="20" fill="#1B1B1E"/>
+      <text x="332" y="76" fill="#DCDCAA">DAY 3 · CONSOLIDATE</text>
+      <rect x="608" y="62" width="122" height="20" fill="#1B1B1E"/>
+      <text x="612" y="76" fill="#569CD6">DAY 4+ · TRAIL</text>
+    </g>
+    <g font-size="11.5" fill="#FFFFFF">
+      <text x="20" y="106">Full size in, all 3 stops placed now</text>
+      <text x="300" y="106">Trim 33% if still above entry</text>
+      <text x="580" y="106">One stop left: the 10-day MA</text>
+    </g>
+
+    <!-- ── DAY 0 · 3-stop ladder ─────────────────────────── -->
+    <rect x="20" y="122" width="270" height="178" rx="10" fill="#252528" stroke="#3C3C3F"/>
+    <g font-size="11">
+      <text x="34" y="152" font-weight="700" fill="#FFFFFF">ENTRY</text>
+      <line x1="120" y1="148" x2="206" y2="148" stroke="#D4D4D4" stroke-width="2"/>
+      <rect x="128" y="140" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <rect x="153" y="140" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <rect x="178" y="140" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <text x="276" y="152" fill="#8A8A8E" text-anchor="end">full</text>
+
+      <text x="34" y="186" font-weight="700" fill="#CE9178">STOP 1</text>
+      <text x="84" y="186" fill="#8A8A8E">−⅓R</text>
+      <line x1="120" y1="182" x2="206" y2="182" stroke="#CE9178" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <rect x="128" y="174" width="20" height="16" rx="3" fill="#252528" stroke="#CE9178" stroke-width="1.5"/>
+      <rect x="153" y="174" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <rect x="178" y="174" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <text x="276" y="186" font-weight="700" fill="#F44747" text-anchor="end">−0.11R</text>
+
+      <text x="34" y="220" font-weight="700" fill="#F44747">STOP 2</text>
+      <text x="84" y="220" fill="#8A8A8E">−⅔R</text>
+      <line x1="120" y1="216" x2="206" y2="216" stroke="#F44747" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <rect x="128" y="208" width="20" height="16" rx="3" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="153" y="208" width="20" height="16" rx="3" fill="#252528" stroke="#F44747" stroke-width="1.5"/>
+      <rect x="178" y="208" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <text x="276" y="220" font-weight="700" fill="#F44747" text-anchor="end">−0.22R</text>
+
+      <text x="34" y="254" font-weight="700" fill="#F44747">STOP 3</text>
+      <text x="84" y="254" fill="#8A8A8E">−1R</text>
+      <line x1="120" y1="250" x2="206" y2="250" stroke="#F44747" stroke-width="2"/>
+      <rect x="128" y="242" width="20" height="16" rx="3" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="153" y="242" width="20" height="16" rx="3" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="178" y="242" width="20" height="16" rx="3" fill="#252528" stroke="#F44747" stroke-width="1.5"/>
+      <text x="276" y="254" font-weight="700" fill="#F44747" text-anchor="end">−0.33R</text>
+    </g>
+    <line x1="34" y1="268" x2="276" y2="268" stroke="#3C3C3F"/>
+    <text x="34" y="289" font-size="12" font-weight="700" fill="#F44747">ALL 3 HIT = −0.67R</text>
+    <text x="276" y="289" font-size="10.5" fill="#8A8A8E" text-anchor="end">vs −1R</text>
+
+    <!-- ── DAY 3 · consolidate ───────────────────────────── -->
+    <rect x="300" y="122" width="270" height="178" rx="10" fill="#2B2A1E" stroke="#DCDCAA" stroke-width="1.2"/>
+    <g font-size="11">
+      <rect x="330" y="140" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <rect x="355" y="140" width="20" height="16" rx="3" fill="#4EC9B0" opacity="0.55"/>
+      <rect x="380" y="140" width="20" height="16" rx="3" fill="#4EC9B0" opacity="0.3"/>
+      <text x="414" y="152" fill="#8A8A8E">what's left</text>
+      <path d="M 340 158 L 365 196" stroke="#6A6A70" stroke-width="1.2" fill="none"/>
+      <path d="M 365 158 L 365 196" stroke="#6A6A70" stroke-width="1.2" fill="none"/>
+      <path d="M 390 158 L 365 196" stroke="#6A6A70" stroke-width="1.2" fill="none" marker-end="url(#arr)"/>
+      <line x1="316" y1="208" x2="554" y2="208" stroke="#DCDCAA" stroke-width="2"/>
+      <rect x="355" y="200" width="20" height="16" rx="3" fill="#4EC9B0"/>
+      <text x="390" y="204" font-weight="700" fill="#DCDCAA">ONE STOP</text>
+      <text x="390" y="219" fill="#DCDCAA">= breakeven</text>
+    </g>
+    <text x="435" y="252" font-size="12" font-weight="700" fill="#FFFFFF" text-anchor="middle">ALL SIZE → ONE STOP AT BE</text>
+    <text x="435" y="276" font-size="10.5" fill="#8A8A8E" text-anchor="middle">the trade can no longer become a loss</text>
+
+    <!-- ── DAY 4+ · trailing loop ────────────────────────── -->
+    <rect x="580" y="122" width="270" height="270" rx="10" fill="#252528" stroke="#3C3C3F"/>
+    <g font-size="11" text-anchor="middle">
+      <rect x="626" y="138" width="190" height="40" rx="8" fill="#1B1B1E" stroke="#569CD6"/>
+      <text x="721" y="163" fill="#FFFFFF">Close below 10-MA?</text>
+      <rect x="626" y="200" width="190" height="40" rx="8" fill="#1B1B1E" stroke="#DCDCAA"/>
+      <text x="721" y="218" fill="#FFFFFF">Next day's 5-min</text>
+      <text x="721" y="233" fill="#DCDCAA">opening-range low = stop</text>
+      <rect x="626" y="262" width="190" height="40" rx="8" fill="#1B1B1E" stroke="#F44747"/>
+      <text x="721" y="287" fill="#FFFFFF">ORL hit intraday?</text>
+    </g>
+    <line x1="721" y1="178" x2="721" y2="197" stroke="#6A6A70" stroke-width="1.5" marker-end="url(#arr)"/>
+    <text x="730" y="192" font-size="9.5" fill="#F44747">yes</text>
+    <line x1="721" y1="240" x2="721" y2="259" stroke="#6A6A70" stroke-width="1.5" marker-end="url(#arr)"/>
+    <!-- no: back to the top -->
+    <path d="M 626 282 L 602 282 L 602 158 L 622 158" fill="none" stroke="#DCDCAA" stroke-width="1.2"
+          stroke-dasharray="4 3" marker-end="url(#arr-gold)"/>
+    <text x="596" y="226" font-size="9.5" fill="#DCDCAA" text-anchor="middle"
+          transform="rotate(-90 596 226)">no · reset to BE, repeat</text>
+    <!-- yes: stopped out -->
+    <line x1="721" y1="302" x2="721" y2="334" stroke="#F44747" stroke-width="1.5" marker-end="url(#arr-red)"/>
+    <text x="730" y="322" font-size="9.5" fill="#F44747">yes</text>
+    <rect x="656" y="338" width="130" height="28" rx="14" fill="#3A1414" stroke="#F44747"/>
+    <text x="721" y="356" font-size="11" font-weight="700" fill="#F44747" text-anchor="middle">STOPPED OUT</text>
+
+    <!-- ── Second row of cards ───────────────────────────── -->
+    <g font-size="10.5">
+      <!-- Day 0–3 -->
+      <rect x="20" y="312" width="132" height="168" rx="10" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="20" y="312" width="4" height="168" rx="2" fill="#F44747"/>
+      <text x="34" y="334" font-weight="700" fill="#F44747">STOP 1/2 HIT</text>
+      <text x="34" y="350" font-weight="700" fill="#F44747">BY DAY 3</text>
+      <text x="34" y="374" fill="#FFFFFF">Reclaims the</text>
+      <text x="34" y="389" fill="#FFFFFF">prior-day high?</text>
+      <text x="34" y="413" fill="#4EC9B0">YES → re-add</text>
+      <text x="34" y="428" fill="#4EC9B0">½ of the rest</text>
+      <text x="34" y="452" fill="#8A8A8E">NO → stay small</text>
+      <text x="34" y="467" fill="#8A8A8E">≈ −0.7R</text>
+
+      <rect x="158" y="312" width="132" height="168" rx="10" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="158" y="312" width="4" height="168" rx="2" fill="#4EC9B0"/>
+      <text x="172" y="334" font-weight="700" fill="#4EC9B0">UP ≥ 2R</text>
+      <text x="172" y="350" font-weight="700" fill="#4EC9B0">BY DAY 2</text>
+      <text x="172" y="374" fill="#FFFFFF">Trim 33% into</text>
+      <text x="172" y="389" fill="#FFFFFF">strength</text>
+      <text x="172" y="413" fill="#8A8A8E">Always sell</text>
+      <text x="172" y="428" fill="#8A8A8E">some — never</text>
+      <text x="172" y="443" fill="#8A8A8E">all, never none</text>
+
+      <!-- Day 3 -->
+      <rect x="300" y="312" width="132" height="168" rx="10" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="300" y="312" width="4" height="168" rx="2" fill="#DCDCAA"/>
+      <text x="314" y="334" font-weight="700" fill="#DCDCAA">&gt; 4R BEFORE</text>
+      <text x="314" y="350" font-weight="700" fill="#DCDCAA">DAY 4</text>
+      <text x="314" y="374" fill="#FFFFFF">Lock ALL stops</text>
+      <text x="314" y="389" fill="#FFFFFF">to breakeven</text>
+      <text x="314" y="413" fill="#8A8A8E">giveback risk</text>
+      <text x="314" y="428" fill="#8A8A8E">beats downside</text>
+      <text x="314" y="443" fill="#8A8A8E">risk</text>
+
+      <rect x="438" y="312" width="132" height="168" rx="10" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="438" y="312" width="4" height="168" rx="2" fill="#4EC9B0"/>
+      <text x="452" y="334" font-weight="700" fill="#4EC9B0">8–10× ATR</text>
+      <text x="452" y="350" font-weight="700" fill="#4EC9B0">FROM 50-MA</text>
+      <text x="452" y="374" fill="#FFFFFF">Trim 33% of</text>
+      <text x="452" y="389" fill="#FFFFFF">what remains</text>
+      <text x="452" y="413" fill="#8A8A8E">any day — a</text>
+      <text x="452" y="428" fill="#8A8A8E">cut, never a</text>
+      <text x="452" y="443" fill="#8A8A8E">full exit</text>
+
+      <!-- Day 4+ -->
+      <rect x="580" y="404" width="270" height="76" rx="10" fill="#252528" stroke="#3C3C3F"/>
+      <rect x="580" y="404" width="4" height="76" rx="2" fill="#4EC9B0"/>
+      <text x="594" y="426" font-weight="700" fill="#4EC9B0">+50% ADD</text>
+      <text x="594" y="446" fill="#FFFFFF">if it coils sideways below</text>
+      <text x="594" y="462" fill="#FFFFFF">4× ATR from the 50-MA</text>
+    </g>
+
+    <!-- ── Rules ─────────────────────────────────────────── -->
+    <line x1="20" y1="498" x2="840" y2="498" stroke="#3C3C3F"/>
+    <text x="20" y="522" font-size="10" font-weight="700" fill="#8A8A8E" letter-spacing="1">THREE RULES</text>
+    <g font-size="11" fill="#FFFFFF">
+      <circle cx="26" cy="540" r="3.5" fill="#4EC9B0"/>
+      <text x="36" y="544">Always sell some into strength</text>
+      <circle cx="306" cy="540" r="3.5" fill="#DCDCAA"/>
+      <text x="316" y="544">Never outsmart the 10/20-day MA</text>
+      <circle cx="586" cy="540" r="3.5" fill="#F44747"/>
+      <text x="596" y="544">Stop hit = sell. No re-thinking</text>
+    </g>
+  </g>
+</svg>
