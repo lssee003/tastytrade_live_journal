@@ -141,10 +141,17 @@ def main():
                         help="Delete live_journal.xlsx and regenerate from scratch")
     parser.add_argument("--init-git", action="store_true",
                         help="Initialize git repo with .gitignore")
+    parser.add_argument("--journal", action="store_true",
+                        help="Open the journal form for every unjournaled trade (ignores snoozes)")
     args = parser.parse_args()
 
     if args.init_git:
         init_git()
+        return
+
+    if args.journal:
+        from app.prompt import journal_backlog
+        journal_backlog()
         return
 
     if args.refresh:

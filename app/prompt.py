@@ -1,15 +1,20 @@
-"""Native macOS prompts for journaling new trades.
+"""Gamified journaling popup for trades missing a Strategy or Rationale.
 
-After each refresh, check for trades missing Strategy/Rationale and pop up
-a compact form. Uses tkinter (ships with Python) for the form and osascript
-for the initial notification. Falls back gracefully if tkinter is unavailable.
+After each refresh, unjournaled trades are queued and a detached tkinter
+window walks through them one card at a time. Every field earns XP (see
+app.gamify); losing trades earn double. Skipping snoozes a trade until
+tomorrow — it comes back, it never silently disappears.
+
+Run `python main.py --journal` to work through the whole backlog on demand.
 """
 
 import json
 import logging
 import os
 import subprocess
+import sys
 import time
+from datetime import date as dt_date, timedelta
 from pathlib import Path
 
 import openpyxl
@@ -18,245 +23,120 @@ from app.settings import LIVE_JOURNAL_FILE
 
 log = logging.getLogger("journal")
 
-# Small cache to avoid re-prompting trades the user already skipped
-_PROMPTED_CACHE = Path(__file__).resolve().parent.parent / "logs" / "prompted.json"
+_LOGS = Path(__file__).resolve().parent.parent / "logs"
+_SNOOZE_FILE = _LOGS / "prompted.json"          # {"snoozed": {trade_key: "YYYY-MM-DD"}}
+_PENDING_FILE = _LOGS / "pending_prompts.json"  # trades handed to the detached window
+_PID_FILE = _LOGS / "prompt.pid"                # present while a window is open
 
-# Trades queued for the detached subprocess to show, written right before spawn
-_PENDING_FILE = Path(__file__).resolve().parent.parent / "logs" / "pending_prompts.json"
-
-
-def _load_prompted() -> set:
-    if _PROMPTED_CACHE.exists():
-        try:
-            return set(json.loads(_PROMPTED_CACHE.read_text()))
-        except Exception:
-            pass
-    return set()
+# Fixed chip order in the journaling window; custom typed tags are appended after.
+_DEFAULT_TAGS = ["ABOVE ALL MA", "ABOVE MAJOR MA", "VOL SURGE", "INSIDE DAY", "VCP",
+                 "MA WICK", "HOT THEME", "HIGH RS", "TML", "GAP UP", "EARNINGS",
+                 "GAP FILL", "S→R FLIP", "R→S FLIP", "RED→GREEN", "GREEN→RED"]
+_MAX_CUSTOM_TAGS = 6
 
 
-def _save_prompted(keys: set):
-    _PROMPTED_CACHE.parent.mkdir(exist_ok=True)
-    _PROMPTED_CACHE.write_text(json.dumps(list(keys)))
+# ─── Snoozes & window lock ───────────────────────────────────────────────────
 
+def _load_snoozes() -> dict[str, str]:
+    try:
+        data = json.loads(_SNOOZE_FILE.read_text())
+        return data.get("snoozed", {}) if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _snooze(keys: list[str]):
+    if not keys:
+        return
+    snoozed = _load_snoozes()
+    until = (dt_date.today() + timedelta(days=1)).isoformat()
+    snoozed.update({k: until for k in keys})
+    _LOGS.mkdir(exist_ok=True)
+    _SNOOZE_FILE.write_text(json.dumps({"snoozed": snoozed}, indent=1))
+
+
+def _window_open() -> bool:
+    try:
+        os.kill(int(_PID_FILE.read_text()), 0)
+        return True
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        return False
+
+
+# ─── Reading the workbook ────────────────────────────────────────────────────
 
 def _trade_key(row) -> str:
     """Unique key for a trade row: date|ticker|option."""
     return f"{row[0]}|{row[1]}|{row[4]}"
 
 
-def _find_new_trades() -> list[dict]:
-    """Find Trade_Log rows missing Strategy AND Rationale."""
+def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
+    """Trade_Log rows missing Strategy or Rationale, plus context for the form."""
     if not LIVE_JOURNAL_FILE.exists():
-        return []
+        return [], {}
+    from app.journal import _strip_pills
 
     wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
     if "Trade_Log" not in wb.sheetnames:
         wb.close()
-        return []
+        return [], {}
 
-    ws = wb["Trade_Log"]
-    prompted = _load_prompted()
-    new_trades = []
+    today = dt_date.today().isoformat()
+    snoozed = {} if ignore_snooze else _load_snoozes()
+    trades, tag_counts = [], {}
 
-    for excel_row, row in enumerate(ws.iter_rows(min_row=2, max_col=21, values_only=True), start=2):
-        row = list(row)
-        while len(row) < 21:
-            row.append(None)
+    for row in wb["Trade_Log"].iter_rows(min_row=2, max_col=22, values_only=True):
+        row = list(row) + [None] * (22 - len(row))
+        if row[1] is None:
+            continue
+        rationale = _strip_pills(row[10])
+        for tag in (rationale or "").split(","):
+            if tag.strip():
+                tag_counts[tag.strip().upper()] = tag_counts.get(tag.strip().upper(), 0) + 1
 
-        strategy = row[9]    # J = Strategy
-        rationale = row[10]  # K = Rationale
         key = _trade_key(row)
+        if row[9] and rationale:
+            continue
+        if snoozed.get(key, "") > today:
+            continue
+        date_val = row[0].strftime("%d %b %Y") if hasattr(row[0], "strftime") else str(row[0] or "")
+        settled = row[19] in ("Exercised", "Assigned")
+        trades.append({
+            "key": key,
+            "date": date_val,
+            "ticker": str(row[1]),
+            "entry": row[2] or 0.0,
+            "qty": row[3] or 0,
+            "option": row[4],
+            "is_open": row[13] is None,
+            "pnl": None if settled else row[15],
+            "sl": row[21] if row[21] is not None else row[7],
+            "strategy": row[9],
+            "rationale": rationale,
+            "stars": row[11],
+            "notes": row[12],
+            "aar": row[16],
+        })
 
-        if not strategy and not rationale and key not in prompted:
-            date_val = row[0]
-            if hasattr(date_val, 'strftime'):
-                date_val = date_val.strftime("%Y-%m-%d")
-
-            new_trades.append({
-                "excel_row": excel_row,
-                "key": key,
-                "date": str(date_val or ""),
-                "ticker": str(row[1] or ""),
-                "entry": row[2],
-                "qty": row[3],
-                "option": str(row[4] or "Equity"),
-                "is_open": row[13] is None,
-                "existing_sl": row[7],
-            })
-
+    nlv = None
+    if "Risk_Calc" in wb.sheetnames:
+        nlv = wb["Risk_Calc"]["C6"].value
     wb.close()
-    return new_trades
+
+    custom = sorted((t for t in tag_counts if t not in _DEFAULT_TAGS), key=lambda t: -tag_counts[t])
+    tags = _DEFAULT_TAGS + custom[:_MAX_CUSTOM_TAGS]
+    return trades, {"nlv": nlv if isinstance(nlv, (int, float)) else None, "tags": tags}
 
 
-def _notify(title: str, message: str):
-    """Show a macOS notification banner."""
-    script = f'''
-    display notification "{message}" with title "{title}" sound name "Submarine"
-    '''
-    try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
-    except Exception:
-        pass
+# ─── Writing entries back ────────────────────────────────────────────────────
 
-
-def _show_form(trade: dict) -> dict | None:
-    """Show a tkinter form for a single trade. Returns field dict or None if skipped."""
-    try:
-        import tkinter as tk
-        from tkinter import ttk
-    except ImportError:
-        log.warning("tkinter not available — skipping prompt")
-        return None
-
-    result = {}
-    cancelled = [False]
-
-    root = tk.Tk()
-    root.title("Trade Journal")
-    root.configure(bg="#1B1B1E")
-    root.resizable(False, False)
-
-    # Center on screen
-    w, h = 480, 520
-    x = (root.winfo_screenwidth() - w) // 2
-    y = (root.winfo_screenheight() - h) // 2
-    root.geometry(f"{w}x{h}+{x}+{y}")
-    root.attributes("-topmost", True)
-
-    # Style
-    bg = "#1B1B1E"
-    bg2 = "#2D2D30"
-    bg3 = "#3C3C3F"
-    fg = "#D4D4D4"
-    fg_bright = "#FFFFFF"
-    blue = "#569CD6"
-    green = "#4EC9B0"
-    font_main = ("Consolas", 13)
-    font_small = ("Consolas", 11)
-    font_label = ("Consolas", 10)
-
-    # Trade info header
-    header = tk.Frame(root, bg=bg3, padx=16, pady=10)
-    header.pack(fill="x")
-
-    ticker_text = trade["ticker"]
-    if trade["option"] != "Equity":
-        ticker_text += f"  ({trade['option']})"
-
-    tk.Label(header, text=ticker_text, font=("Consolas", 18, "bold"),
-             fg=fg_bright, bg=bg3).pack(anchor="w")
-
-    entry_price = f"${trade['entry']:.2f}" if trade['entry'] else "--"
-    info_text = f"{trade['date']}  |  Entry: {entry_price}  |  Qty: {trade['qty']}"
-    tk.Label(header, text=info_text, font=font_small,
-             fg=fg, bg=bg3).pack(anchor="w", pady=(2, 0))
-
-    status = "OPEN" if trade["is_open"] else "CLOSED"
-    tk.Label(header, text=status, font=("Consolas", 10, "bold"),
-             fg=green if trade["is_open"] else fg, bg=bg3).pack(anchor="w", pady=(2, 0))
-
-    # Form body
-    body = tk.Frame(root, bg=bg, padx=16, pady=12)
-    body.pack(fill="both", expand=True)
-
-    def add_field(parent, label_text, default="", is_text=False):
-        tk.Label(parent, text=label_text, font=font_label,
-                 fg=blue, bg=bg, anchor="w").pack(fill="x", pady=(8, 2))
-        if is_text:
-            widget = tk.Text(parent, height=3, font=font_small,
-                             bg=bg2, fg=fg_bright, insertbackground=fg_bright,
-                             relief="flat", padx=8, pady=6,
-                             selectbackground=blue, highlightthickness=1,
-                             highlightcolor=blue, highlightbackground=bg3)
-            widget.pack(fill="x")
-            if default:
-                widget.insert("1.0", str(default))
-            return widget
-        else:
-            var = tk.StringVar(value=str(default) if default else "")
-            entry = tk.Entry(parent, textvariable=var, font=font_small,
-                             bg=bg2, fg=fg_bright, insertbackground=fg_bright,
-                             relief="flat", selectbackground=blue,
-                             highlightthickness=1, highlightcolor=blue,
-                             highlightbackground=bg3)
-            entry.pack(fill="x", ipady=4)
-            return var, entry
-
-    # Strategy: combobox with predefined list
-    from app.sheets.trade_log import STRATEGY_LIST
-    tk.Label(body, text="STRATEGY", font=font_label,
-             fg=blue, bg=bg, anchor="w").pack(fill="x", pady=(8, 2))
-    style = ttk.Style()
-    style.theme_use("clam")
-    style.configure("Dark.TCombobox",
-                    fieldbackground=bg2, background=bg2,
-                    foreground=fg_bright, selectbackground=blue,
-                    arrowcolor=fg, bordercolor=bg3, lightcolor=bg2,
-                    darkcolor=bg2)
-    strategy_var = tk.StringVar()
-    strategy_combo = ttk.Combobox(body, textvariable=strategy_var,
-                                  values=STRATEGY_LIST, font=font_small,
-                                  style="Dark.TCombobox", state="normal")
-    strategy_combo.pack(fill="x", ipady=4)
-    strategy_entry = strategy_combo
-    rationale_widget = add_field(body, "RATIONALE", is_text=True)
-
-    # SL only for open positions
-    sl_var = None
-    if trade["is_open"]:
-        sl_default = trade["existing_sl"] if trade["existing_sl"] else ""
-        sl_var, _ = add_field(body, "STOP LOSS", default=sl_default)
-
-    notes_var, _ = add_field(body, "NOTES (optional)")
-
-    # Buttons
-    btn_frame = tk.Frame(root, bg=bg, padx=16, pady=10)
-    btn_frame.pack(fill="x")
-
-    def on_save():
-        result["strategy"] = strategy_var.get().strip()
-        result["rationale"] = rationale_widget.get("1.0", "end-1c").strip()
-        if sl_var:
-            sl_text = sl_var.get().strip()
-            if sl_text:
-                try:
-                    result["sl"] = float(sl_text)
-                except ValueError:
-                    pass
-        result["notes"] = notes_var.get().strip()
-        root.destroy()
-
-    def on_skip():
-        cancelled[0] = True
-        root.destroy()
-
-    tk.Button(btn_frame, text="Skip", font=font_small, fg=fg, bg=bg3,
-              relief="flat", padx=16, pady=6, cursor="hand2",
-              activebackground="#4a4a4d", activeforeground=fg,
-              command=on_skip).pack(side="left")
-
-    tk.Button(btn_frame, text="Save Entry", font=("Consolas", 11, "bold"),
-              fg="#1B1B1E", bg=blue, relief="flat", padx=20, pady=6,
-              cursor="hand2", activebackground="#6DAFE6",
-              command=on_save).pack(side="right")
-
-    # Enter = save, Escape = skip
-    root.bind("<Escape>", lambda e: on_skip())
-    root.bind("<Command-Return>", lambda e: on_save())
-
-    # Focus first field
-    root.after(100, lambda: strategy_entry.focus_set())
-
-    root.mainloop()
-
-    if cancelled[0]:
-        return None
-    return result if result else None
-
-
-def _write_manual_data(excel_row: int, data: dict):
-    """Write manual fields back to the Trade_Log sheet."""
+def _write_entries(entries: list[tuple[str, dict]]):
+    """Write saved cards into Trade_Log, locating rows by trade key (not row
+    number — a refresh may have inserted rows while the window was open)."""
+    if not entries:
+        return
     from app.platform import save_excel_workbook, close_excel_workbook, reopen_in_excel
+    from app.sheets.trade_log import _to_pills
 
     save_excel_workbook(LIVE_JOURNAL_FILE)
     close_excel_workbook(LIVE_JOURNAL_FILE)
@@ -264,90 +144,136 @@ def _write_manual_data(excel_row: int, data: dict):
 
     wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE))
     ws = wb["Trade_Log"]
+    rows = {}
+    for r in range(2, ws.max_row + 1):
+        vals = [ws.cell(row=r, column=c).value for c in (1, 2, 3, 4, 5)]
+        rows[_trade_key(vals)] = r
 
-    from app.sheets.trade_log import _to_pills
-
-    field_map = {
-        "sl": 8,           # H
-        "strategy": 10,    # J
-        "rationale": 11,   # K
-        "notes": 13,       # M
-    }
-
-    for field, col in field_map.items():
-        val = data.get(field)
-        if val:
-            if field == "rationale":
-                val = _to_pills(str(val))
-            ws.cell(row=excel_row, column=col, value=val)
+    for key, data in entries:
+        r = rows.get(key)
+        if r is None:
+            log.warning("Trade %s no longer in Trade_Log — entry not saved", key)
+            continue
+        if data.get("sl") is not None:
+            ws.cell(row=r, column=22, value=data["sl"])         # V Init SL
+            if data["is_open"]:
+                ws.cell(row=r, column=8, value=data["sl"])      # H SL
+        for field, col in (("strategy", 10), ("rationale", 11), ("stars", 12),
+                           ("notes", 13), ("aar", 17)):
+            val = data.get(field)
+            if val:
+                ws.cell(row=r, column=col, value=_to_pills(val) if field == "rationale" else val)
 
     tmp_path = LIVE_JOURNAL_FILE.with_suffix(".tmp")
     try:
         wb.save(str(tmp_path))
         os.replace(tmp_path, LIVE_JOURNAL_FILE)
-        log.info("Saved journal entry for row %d", excel_row)
+        log.info("Saved %d journal entr%s", len(entries), "y" if len(entries) == 1 else "ies")
     except PermissionError:
-        log.error("File locked — could not save")
+        log.error("File locked — could not save journal entries")
         tmp_path.unlink(missing_ok=True)
-
     wb.close()
     reopen_in_excel(LIVE_JOURNAL_FILE)
 
 
-def _run_prompts_inline():
-    """Show forms for each queued trade (blocks until user finishes).
+def detect_stop(ticker: str) -> float | None:
+    """Ask the API for the live stop on `ticker` right now (blocking).
 
-    Called in the detached subprocess, NOT in the refresh script. Reads the
-    trade list written by prompt_new_trades() rather than re-scanning the
-    workbook, since those trades were already marked as prompted at spawn
-    time (so a later refresh won't queue them again while this window sits
-    open/unattended).
+    Returns None when there's no working stop order or the API can't be reached.
     """
+    import asyncio
+    from tastytrade import Account
+    from app.api import fetch_stop_orders
+    from app.settings import create_session, load_config
+
+    async def lookup():
+        config = load_config()
+        session = create_session(config)
+        account = await Account.get(session, account_number=config["account_number"])
+        return (await fetch_stop_orders(session, account)).get(ticker)
+
+    try:
+        return asyncio.run(lookup())
+    except (Exception, SystemExit) as e:  # load_config exits on bad config
+        log.warning("Stop detection failed for %s: %s", ticker, e)
+        return None
+
+
+# ─── The form ────────────────────────────────────────────────────────────────
+
+def _run_form(trades: list[dict], context: dict) -> tuple[list, list, dict | None]:
+    """Show the journaling window. Returns (saved entries, skipped keys, summary)."""
+    try:
+        from app.prompt_ui import JournalWindow
+    except ImportError:
+        log.warning("tkinter not available — skipping prompt")
+        return [], [], None
+    window = JournalWindow(trades, context)
+    window.run()
+    return window.saved, window.skipped, window.summary
+
+
+def _journal(trades: list[dict], context: dict):
+    saved, skipped, _ = _run_form(trades, context)
+    _snooze(skipped)
+    _write_entries(saved)
+    for key, data in saved:
+        log.info("Journaled %s", key)
+
+
+def _run_prompts_inline():
+    """Entry point of the detached window process (python -m app.prompt)."""
     if not _PENDING_FILE.exists():
         return
     try:
-        trades = json.loads(_PENDING_FILE.read_text())
+        trades, context = json.loads(_PENDING_FILE.read_text())
     except Exception:
         return
     _PENDING_FILE.unlink(missing_ok=True)
+    _PID_FILE.write_text(str(os.getpid()))
+    try:
+        _journal(trades, context)
+    finally:
+        _PID_FILE.unlink(missing_ok=True)
 
-    for trade in trades:
-        data = _show_form(trade)
-        if data:
-            _write_manual_data(trade["excel_row"], data)
-            log.info("Journaled %s @ $%.2f", trade["ticker"], trade["entry"] or 0)
-        else:
-            log.info("Skipped %s", trade["ticker"])
+
+def journal_backlog():
+    """`python main.py --journal`: every unjournaled trade, snoozed or not."""
+    trades, context = _find_unjournaled(ignore_snooze=True)
+    if not trades:
+        log.info("Journal is complete — nothing to fill in")
+        return
+    log.info("%d trade(s) in the journaling backlog", len(trades))
+    _journal(trades, context)
+
+
+def _notify(title: str, message: str):
+    """Show a macOS notification banner."""
+    script = f'display notification "{message}" with title "{title}" sound name "Submarine"'
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
+    except Exception:
+        pass
 
 
 def prompt_new_trades():
-    """Main entry point — called from the refresh script.
+    """Called after each refresh: queue unjournaled trades in a detached window.
 
-    Checks for new trades, sends a macOS notification, then spawns the
-    interactive form as a DETACHED subprocess so the refresh script can
-    exit immediately. The popup stays on screen until you get to it.
-
-    Trades are marked as "prompted" immediately, before the subprocess is
-    spawned — not after the user finishes the form. Otherwise, every 15-min
-    refresh while you're away from your computer would see the same
-    unjournaled trades as "new" again and spawn another stacked popup.
+    Only one window at a time — if one is already open, the trades will be
+    picked up by the next refresh after it closes.
     """
-    trades = _find_new_trades()
+    if _window_open():
+        log.info("Journal window already open — not spawning another")
+        return
+    trades, context = _find_unjournaled()
     if not trades:
         log.info("No new trades need journaling")
         return
 
     log.info("%d trade(s) need journaling — spawning prompt", len(trades))
-    _notify("Trade Journal", f"{len(trades)} new trade(s) need journaling")
-
-    prompted = _load_prompted()
-    prompted.update(trade["key"] for trade in trades)
-    _save_prompted(prompted)
-    _PENDING_FILE.write_text(json.dumps(trades))
-
-    # Spawn a detached process that shows the forms
-    # This lets the refresh script exit immediately
-    import sys
+    _notify("Trade Journal", f"{len(trades)} trade(s) waiting — earn your XP")
+    _LOGS.mkdir(exist_ok=True)
+    _PENDING_FILE.write_text(json.dumps([trades, context], default=str))
     subprocess.Popen(
         [sys.executable, "-m", "app.prompt"],
         cwd=str(Path(__file__).resolve().parent.parent),
