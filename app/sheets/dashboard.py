@@ -1,744 +1,574 @@
-"""Dashboard sheet builder — Tableau / Power BI inspired layout.
+"""Dashboard sheet builder — Bloomberg-dark, Tableau-style layout.
 
-Three visual bands:
-  Band 1 (rows 1-7):  Title + 4 KPI hero cards
-  Band 2 (rows 8-24): Section header + 3 charts side-by-side
-  Band 3 (rows 25-35): Section header + 5 detail panels
+Grid: five 2-column "slots" (label + value) at B, E, H, K, N separated by
+narrow spacer columns, so KPI cards, charts and panels all line up.
 
-Hidden helper columns AA-AF hold chart source data.
+  Rows  2-3   Title + journal day counter
+  Rows  5-8   5 KPI hero cards
+  Rows 10-26  Equity curve (3 slots) + R-multiple distribution (2 slots)
+  Rows 28-37  5 detail panels
+  Rows 39+    Monthly P&L chart (2 slots) + Setup Edge table (3 slots)
+
+Hidden helper columns AA-AH hold chart source data. R-based numbers are live
+Excel formulas over Trade_Log!X so editing an Init SL updates the dashboard.
 """
 
-import logging
-from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.series import DataPoint
+from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app import metrics
+from app.sheets.trade_log import R_FORMAT, STRATEGIES
 from app.theme import (
-    BG_PRIMARY, BG_ALT, BG_HEADER,
-    TEXT_PRIMARY, TEXT_HEADER,
-    COLOR_BLUE, COLOR_GREEN, COLOR_RED, BORDER_COLOR,
-    FILL_PRIMARY, FILL_ALT, FILL_HEADER, THIN_BORDER,
-    add_pnl_conditional_formatting,
+    BG_HEADER, BORDER_COLOR, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN, COLOR_ORANGE,
+    COLOR_PURPLE, COLOR_RED, FILL_ALT, FILL_HEADER, FILL_PRIMARY, TEXT_HEADER,
+    TEXT_MUTED, TEXT_PRIMARY, chart_text, fit_to_page, place_chart, style_dark_chart,
 )
 
-log = logging.getLogger("journal")
-
 # ─── Layout Constants ────────────────────────────────────────────────────────
-_EQ_COL = 27        # Column AA — equity curve data
-_MONTHLY_COL = 29   # Column AC — monthly P&L data
-_WINLOSS_COL = 31   # Column AE — win/loss chart data
+_SLOTS = [2, 5, 8, 11, 14]          # B, E, H, K, N — label column of each slot
+_FIRST_COL, _LAST_COL = 2, 15       # B..O
+_SPACERS = (1, 4, 7, 10, 13, 16)    # A, D, G, J, M, P
+_LABEL_W, _VALUE_W, _SPACER_W = 20, 18, 2
 
-_FILL_ROWS = 40     # Rows of dark background
-_FILL_COLS = 26     # Columns of dark background (A-Z)
+_KPI_ROW = 5            # accent bar; label/value/subtitle follow
+_CHART_TOP, _CHART_BOTTOM = 11, 26
+_PANEL_ROW = 29         # panel headers; 8 metric rows below
+_PANEL_ROWS = 8
+_BOTTOM_ROW = 40        # monthly chart + setup edge
+_FILL_ROWS, _FILL_COLS = 70, 26
 
-_COL_WIDTHS = {
-    "A": 22, "B": 18,   # Panel 1 / KPI 1
-    "C": 2,              # spacer
-    "D": 20, "E": 16,   # Panel 2 / KPI 2
-    "F": 2,              # spacer
-    "G": 18, "H": 16,   # Panel 3 / KPI 3
-    "I": 2,              # spacer
-    "J": 18, "K": 16,   # Panel 4 / KPI 4
-    "L": 2,              # spacer
-    "M": 16, "N": 16,   # Panel 5 (Risk Calculator)
-}
+# Hidden helper columns
+_EQ_COL = 27            # AA-AB equity curve
+_RDIST_COL = 29         # AC-AD R distribution
+_MONTHLY_COL = 31       # AE-AF monthly P&L
+_HELPER_COL = 34        # AH single-value helpers
 
-# Chart sizing (fitted to column spans)
-_CHART_HEIGHT = 7     # cm — fits rows 9-24
-_EQUITY_WIDTH = 14    # cm — spans A-E
-_MONTHLY_WIDTH = 9    # cm — spans G-J
-_WINLOSS_WIDTH = 6    # cm — spans L-N
+_FONT = "Consolas"
+_MONEY = "$#,##0.00"
+_SIGNED_MONEY = '+$#,##0.00;-$#,##0.00;$0.00'
 
-# KPI card accent colors
-_KPI_ACCENTS = [COLOR_GREEN, COLOR_BLUE, "CE9178", TEXT_HEADER]
-
-
-# ─── Computation Functions ───────────────────────────────────────────────────
-
-def _compute_kpi_values(journal_data, account_data, n):
-    """Compute 4 KPI hero-card values from journal_data.
-
-    Returns dict with total_pnl, win_rate, profit_factor, total_trades.
-    """
-    closed = [r for r in journal_data[1:] if r[12] is not None]
-    total_trades = len(closed)
-
-    total_pnl = sum(r[14] for r in closed if r[14] is not None)
-
-    wins = [r[14] for r in closed if r[14] is not None and r[14] > 0]
-    losses = [r[14] for r in closed if r[14] is not None and r[14] < 0]
-
-    win_rate = len(wins) / total_trades if total_trades > 0 else 0.0
-
-    sum_wins = sum(wins)
-    sum_losses = abs(sum(losses))
-    profit_factor = sum_wins / sum_losses if sum_losses > 0 else 0.0
-
-    return {
-        "total_pnl": round(total_pnl, 2),
-        "win_rate": round(win_rate, 4),
-        "profit_factor": round(profit_factor, 2),
-        "total_trades": total_trades,
-    }
+# (label, lower bound, upper bound, colour) — bounds are COUNTIFS criteria
+_R_BINS = [
+    ("<-1.5R", None, -1.5, "B71C1C"),
+    ("-1R", -1.5, -0.5, COLOR_RED),
+    ("-0.5R", -0.5, 0, "E57373"),
+    ("0-1R", 0, 1, "80CBC4"),
+    ("1-2R", 1, 2, COLOR_GREEN),
+    ("2-3R", 2, 3, "26A69A"),
+    ("3R+", 3, None, "00E5A0"),
+]
 
 
-def _compute_streaks(journal_data):
-    """Scan closed trades chronologically for win/loss streaks.
-
-    Returns dict with current_streak, max_win_streak, max_loss_streak.
-    """
-    closed = [r for r in journal_data[1:] if r[12] is not None and r[14] is not None]
-    closed.sort(key=lambda r: r[12])  # sort by closing date
-
-    if not closed:
-        return {"current_streak": 0, "max_win_streak": 0, "max_loss_streak": 0}
-
-    max_win = 0
-    max_loss = 0
-    current = 0
-
-    for r in closed:
-        pnl = r[14]
-        if pnl > 0:
-            current = current + 1 if current > 0 else 1
-        elif pnl < 0:
-            current = current - 1 if current < 0 else -1
-        else:
-            current = 0  # break-even resets streak
-        max_win = max(max_win, current) if current > 0 else max_win
-        max_loss = min(max_loss, current) if current < 0 else max_loss
-
-    return {
-        "current_streak": current,
-        "max_win_streak": max_win,
-        "max_loss_streak": abs(max_loss),
-    }
+def _font(color=TEXT_PRIMARY, size=10, bold=False, italic=False):
+    return Font(name=_FONT, size=size, color=color, bold=bold, italic=italic)
 
 
-def _compute_drawdown(equity_points):
-    """Compute peak-to-trough drawdown from equity curve points.
-
-    Returns dict with max_drawdown, max_drawdown_pct, current_drawdown.
-    """
-    if len(equity_points) < 2:
-        return {"max_drawdown": 0.0, "max_drawdown_pct": 0.0, "current_drawdown": 0.0}
-
-    peak = equity_points[0][1]
-    max_dd = 0.0
-    max_dd_pct = 0.0
-    current_dd = 0.0
-
-    for _, val in equity_points:
-        if val > peak:
-            peak = val
-        dd = peak - val
-        if dd > max_dd:
-            max_dd = dd
-            max_dd_pct = dd / peak if peak > 0 else 0.0
-        current_dd = peak - val
-
-    return {
-        "max_drawdown": round(max_dd, 2),
-        "max_drawdown_pct": round(max_dd_pct, 4),
-        "current_drawdown": round(current_dd, 2),
-    }
+def _tl(col: str, n: int) -> str:
+    """Absolute Trade_Log column range over the data rows."""
+    return f"Trade_Log!${col}$2:${col}${max(n, 2)}"
 
 
-def _compute_monthly_pnl(journal_data):
-    """Group closed trades by month, sum P&L per month.
-
-    Returns list of (month_label, total_pnl) tuples sorted chronologically.
-    """
-    closed = [r for r in journal_data[1:] if r[12] is not None and r[14] is not None]
-    if not closed:
-        return []
-
-    monthly = defaultdict(float)
-    for r in closed:
-        key = r[12].strftime("%Y-%m")
-        monthly[key] += r[14]
-
-    return [(k, round(v, 2)) for k, v in sorted(monthly.items())]
+def _merge(ws, row, c1, c2, value=None):
+    ws.merge_cells(start_row=row, start_column=c1, end_row=row, end_column=c2)
+    return ws.cell(row=row, column=c1, value=value)
 
 
-def _compute_equity_curve(journal_data):
-    """Compute equity curve data from closed trades.
+# ─── Header ──────────────────────────────────────────────────────────────────
 
-    Returns list of (date_label, cumulative_pnl) tuples with a $0 baseline.
-    """
-    daily_pnl = defaultdict(float)
-    for row in journal_data[1:]:
-        close_date, closing_pnl = row[12], row[14]
-        if close_date is not None and closing_pnl is not None:
-            daily_pnl[close_date] += closing_pnl
+def _write_title(ws, activity, start_date):
+    ws.row_dimensions[1].height = 10
+    title = _merge(ws, 2, 2, 9, "TASTYTRADE LIVE JOURNAL")
+    title.font = _font(TEXT_HEADER, 20, bold=True)
+    title.alignment = Alignment(horizontal="left", vertical="center")
 
-    if not daily_pnl:
-        log.warning("No closed trades — equity chart will be empty")
-        return []
+    since = datetime.fromisoformat(start_date).strftime("%d %b %Y").upper() if start_date else "INCEPTION"
+    day = _merge(ws, 2, 11, _LAST_COL, f"DAY {activity['day_number']}  ·  SINCE {since}")
+    day.font = _font(COLOR_GOLD, 14, bold=True)
+    day.alignment = Alignment(horizontal="right", vertical="center")
 
-    dates = sorted(daily_pnl.keys())
-    baseline = dates[0] - timedelta(days=1)
-
-    points = [(baseline.strftime("%Y-%m-%d"), 0.0)]
-    cumulative = 0.0
-    for dt in dates:
-        cumulative += daily_pnl[dt]
-        points.append((dt.strftime("%Y-%m-%d"), round(cumulative, 2)))
-
-    log.info("Equity curve: %d points, final P&L: $%.2f", len(points), cumulative)
-    return points
+    sub = _merge(ws, 3, 2, _LAST_COL,
+                 f"Updated {datetime.now().strftime('%a %d %b %Y  %H:%M')}  ·  "
+                 "realized P&L basis  ·  R = P&L ÷ initial risk (Trade_Log Init SL)")
+    sub.font = _font(TEXT_MUTED, 9, italic=True)
+    sub.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[2].height = 34
+    ws.row_dimensions[3].height = 18
+    ws.row_dimensions[4].height = 10
 
 
-# ─── Cell Helpers ────────────────────────────────────────────────────────────
-
-def _panel_header(ws, row, col, title, accent_color=COLOR_BLUE):
-    """Write a merged two-column panel header with accent styling."""
-    c1 = get_column_letter(col)
-    c2 = get_column_letter(col + 1)
-    ws.merge_cells(f"{c1}{row}:{c2}{row}")
-    cell = ws.cell(row=row, column=col, value=title)
-    cell.font = Font(name="Consolas", size=11, color=accent_color, bold=True)
-    cell.fill = FILL_HEADER
-    cell.alignment = Alignment(horizontal="center", vertical="center")
-    cell.border = THIN_BORDER
-    ws.cell(row=row, column=col + 1).fill = FILL_HEADER
-    ws.cell(row=row, column=col + 1).border = THIN_BORDER
-
-
-def _metric_row(ws, row, col, label, value, num_fmt="$#,##0.00",
-                bold_val=False, idx=0):
-    """Write a label-value metric pair with alternating row fill."""
-    fill = FILL_PRIMARY if idx % 2 == 0 else FILL_ALT
-    lbl = ws.cell(row=row, column=col, value=label)
-    lbl.font = Font(name="Consolas", size=10, color=TEXT_PRIMARY)
-    lbl.fill = fill
-    lbl.border = THIN_BORDER
-    lbl.alignment = Alignment(horizontal="left", vertical="center")
-
-    val = ws.cell(row=row, column=col + 1, value=value)
-    val.font = Font(name="Consolas", size=10, color=TEXT_HEADER, bold=bold_val)
-    val.fill = fill
-    val.border = THIN_BORDER
-    val.number_format = num_fmt
-    val.alignment = Alignment(horizontal="right", vertical="center")
-
-
-# ─── Band 1: Title + KPI Cards ──────────────────────────────────────────────
-
-def _write_title(ws):
-    """Write title bar (row 1) and timestamp subtitle (row 2)."""
-    ws.merge_cells("A1:N1")
-    title = ws.cell(row=1, column=1, value="TASTYTRADE LIVE JOURNAL")
-    title.font = Font(name="Consolas", size=16, color=TEXT_HEADER, bold=True)
-    title.fill = FILL_HEADER
-    title.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 36
-    for c in range(2, 15):
-        ws.cell(row=1, column=c).fill = FILL_HEADER
-
-    ws.merge_cells("A2:N2")
-    sub = ws.cell(row=2, column=1,
-                  value=f"Last Updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    sub.font = Font(name="Consolas", size=9, color=COLOR_BLUE)
-    sub.fill = FILL_PRIMARY
-    sub.alignment = Alignment(horizontal="center")
-    for c in range(2, 15):
-        ws.cell(row=2, column=c).fill = FILL_PRIMARY
-
-    ws.row_dimensions[3].height = 8  # spacer
-
-
-def _write_kpi_cards(ws, kpi_values):
-    """Write 4 KPI hero cards at rows 4-6, columns A-K.
-
-    Each card: label (row 4), big number (row 5), subtitle (row 6).
-    Cards separated by spacer columns C, F, I.
-    """
-    cards = [
-        {
-            "label": "TOTAL P&L",
-            "value": kpi_values["total_pnl"],
-            "fmt": "$#,##0.00",
-            "subtitle": "Realized Closed P&L",
-            "col": 1,   # A-B
-            "accent": COLOR_GREEN,
-            "pnl_color": True,
-        },
-        {
-            "label": "WIN RATE",
-            "value": kpi_values["win_rate"],
-            "fmt": "0.0%",
-            "subtitle": "Wins / Total Trades",
-            "col": 4,   # D-E
-            "accent": COLOR_BLUE,
-            "pnl_color": False,
-        },
-        {
-            "label": "PROFIT FACTOR",
-            "value": kpi_values["profit_factor"],
-            "fmt": "0.00",
-            "subtitle": "Gross Profit / Gross Loss",
-            "col": 7,   # G-H
-            "accent": "CE9178",  # orange
-            "pnl_color": False,
-        },
-        {
-            "label": "TOTAL TRADES",
-            "value": kpi_values["total_trades"],
-            "fmt": "#,##0",
-            "subtitle": "Closed Round-Trips",
-            "col": 10,  # J-K
-            "accent": TEXT_HEADER,
-            "pnl_color": False,
-        },
-    ]
-
-    for card in cards:
-        col = card["col"]
-        c1 = get_column_letter(col)
-        c2 = get_column_letter(col + 1)
-        accent = card["accent"]
-
-        # Card background fill for all 3 rows
-        for r in range(4, 7):
-            for c in (col, col + 1):
-                cell = ws.cell(row=r, column=c)
-                cell.fill = FILL_HEADER
-                cell.border = THIN_BORDER
-
-        # Left accent border on all 3 rows
-        accent_side = Side(style="medium", color=accent)
-        for r in range(4, 7):
-            cell = ws.cell(row=r, column=col)
-            cell.border = Border(
-                left=accent_side,
-                right=Side("thin", BORDER_COLOR),
-                top=Side("thin", BORDER_COLOR),
-                bottom=Side("thin", BORDER_COLOR),
-            )
-
-        # Row 4: small label
-        ws.merge_cells(f"{c1}4:{c2}4")
-        lbl_cell = ws.cell(row=4, column=col, value=card["label"])
-        lbl_cell.font = Font(name="Consolas", size=9, color=TEXT_PRIMARY)
-        lbl_cell.alignment = Alignment(horizontal="center", vertical="bottom")
-
-        # Row 5: BIG number
-        ws.merge_cells(f"{c1}5:{c2}5")
-        val_cell = ws.cell(row=5, column=col, value=card["value"])
-        if card["pnl_color"]:
-            pnl = card["value"]
-            color = COLOR_GREEN if pnl >= 0 else COLOR_RED
-        else:
-            color = TEXT_HEADER
-        val_cell.font = Font(name="Consolas", size=20, color=color, bold=True)
-        val_cell.number_format = card["fmt"]
-        val_cell.alignment = Alignment(horizontal="center", vertical="center")
-
-        # Row 6: subtitle
-        ws.merge_cells(f"{c1}6:{c2}6")
-        sub_cell = ws.cell(row=6, column=col, value=card["subtitle"])
-        sub_cell.font = Font(name="Consolas", size=8, color=TEXT_PRIMARY, italic=True)
-        sub_cell.alignment = Alignment(horizontal="center", vertical="top")
-
-    # Row heights for KPI band
-    ws.row_dimensions[4].height = 20
-    ws.row_dimensions[5].height = 36
-    ws.row_dimensions[6].height = 18
-    ws.row_dimensions[7].height = 8  # spacer
-
-
-# ─── Band 2: Charts ─────────────────────────────────────────────────────────
-
-def _write_section_header(ws, row, title):
-    """Write a section divider: merged A-N, blue accent, bottom border."""
-    ws.merge_cells(f"A{row}:N{row}")
-    cell = ws.cell(row=row, column=1, value=f"── {title}")
-    cell.font = Font(name="Consolas", size=11, color=COLOR_BLUE, bold=True)
-    cell.fill = FILL_PRIMARY
+def _write_section(ws, row, title, accent=COLOR_BLUE):
+    cell = _merge(ws, row, _FIRST_COL, _LAST_COL, title)
+    cell.font = _font(accent, 11, bold=True)
     cell.alignment = Alignment(horizontal="left", vertical="center")
-    cell.border = Border(
-        bottom=Side("thin", COLOR_BLUE),
-        left=Side("thin", BORDER_COLOR),
-        right=Side("thin", BORDER_COLOR),
-        top=Side("thin", BORDER_COLOR),
-    )
-    for c in range(2, 15):
-        ws.cell(row=row, column=c).fill = FILL_PRIMARY
-        ws.cell(row=row, column=c).border = Border(
-            bottom=Side("thin", COLOR_BLUE),
-        )
+    for c in range(_FIRST_COL, _LAST_COL + 1):
+        ws.cell(row=row, column=c).border = Border(bottom=Side("thin", accent))
     ws.row_dimensions[row].height = 24
 
 
-def _build_equity_chart(ws, equity_points):
-    """Build equity curve line chart anchored at A9, ~18cm x 11cm."""
-    if not equity_points:
+# ─── KPI Cards ───────────────────────────────────────────────────────────────
+
+def _write_kpi_cards(ws, cards):
+    """Each card: accent bar, label, big value, subtitle — spanning one slot."""
+    r = _KPI_ROW
+    for slot, card in zip(_SLOTS, cards):
+        c1, c2 = slot, slot + 1
+        for c in (c1, c2):
+            ws.cell(row=r, column=c).fill = PatternFill("solid", fgColor=card["accent"])
+            for rr in (r + 1, r + 2, r + 3):
+                ws.cell(row=rr, column=c).fill = FILL_HEADER
+
+        lbl = _merge(ws, r + 1, c1, c2, card["label"])
+        lbl.font = _font(TEXT_MUTED, 9, bold=True)
+        lbl.alignment = Alignment(horizontal="center", vertical="bottom")
+
+        val = _merge(ws, r + 2, c1, c2, card["value"])
+        val.font = _font(card.get("color", TEXT_HEADER), 24, bold=True)
+        val.number_format = card["fmt"]
+        val.alignment = Alignment(horizontal="center", vertical="center")
+        for rule in card.get("rules", []):
+            ws.conditional_formatting.add(val.coordinate, rule)
+
+        sub = _merge(ws, r + 3, c1, c2, card["subtitle"])
+        sub.font = _font(TEXT_PRIMARY, 9, italic=True)
+        sub.alignment = Alignment(horizontal="center", vertical="top")
+
+    ws.row_dimensions[r].height = 4
+    ws.row_dimensions[r + 1].height = 20
+    ws.row_dimensions[r + 2].height = 40
+    ws.row_dimensions[r + 3].height = 20
+    ws.row_dimensions[r + 4].height = 12
+
+
+def _pnl_rules(size):
+    return [
+        CellIsRule(operator="greaterThan", formula=["0"], font=_font(COLOR_GREEN, size, True)),
+        CellIsRule(operator="lessThan", formula=["0"], font=_font(COLOR_RED, size, True)),
+    ]
+
+
+def _kpi_cards(k, account, ratios, n):
+    start = account["nlv"]
+    ret = k["total_pnl"] / start if start else 0
+    x = _tl("X", n)
+
+    if k["trades"] == 0:
+        pf_value = "—"
+    elif k["losses"] == 0 and k["wins"] > 0:
+        pf_value = "∞"
+    else:
+        pf_value = round(k["profit_factor"], 2)
+
+    if ratios["sharpe"] is None:
+        sharpe_value = "n/a"
+        sharpe_sub = f"needs {metrics.MIN_DAYS_FOR_RATIOS} trading days ({ratios['days']} so far)"
+    else:
+        sharpe_value = round(ratios["sharpe"], 2)
+        sortino = "n/a" if ratios["sortino"] is None else f"{ratios['sortino']:.2f}"
+        sharpe_sub = f"Sortino {sortino}  ·  annualized"
+
+    return [
+        {"label": "NET P&L", "value": k["total_pnl"], "fmt": _SIGNED_MONEY,
+         "subtitle": f"{ret:+.2%} on ${start:,.0f} start", "accent": COLOR_GREEN,
+         "color": COLOR_GREEN if k["total_pnl"] >= 0 else COLOR_RED},
+        {"label": "WIN RATE", "value": k["win_rate"], "fmt": "0.0%",
+         "subtitle": f"{k['wins']}W  ·  {k['losses']}L  ·  {k['breakeven']}BE", "accent": COLOR_BLUE},
+        {"label": "AVG R  (EXPECTANCY)", "value": f'=IFERROR(AVERAGE({x}),"—")', "fmt": R_FORMAT,
+         "subtitle": (f'="Win "&IFERROR(TEXT(AVERAGEIF({x},">0"),"+0.00")&"R","—")'
+                      f'&"  ·  Loss "&IFERROR(TEXT(AVERAGEIF({x},"<0"),"0.00")&"R","—")'),
+         "accent": COLOR_PURPLE, "rules": _pnl_rules(24)},
+        {"label": "PROFIT FACTOR", "value": pf_value, "fmt": "0.00",
+         "subtitle": f"Payoff {k['payoff']:.2f}×  ·  {k['trades']} closed", "accent": COLOR_ORANGE,
+         "rules": [CellIsRule(operator="lessThan", formula=["1"], font=_font(COLOR_RED, 24, True))]},
+        {"label": "SHARPE", "value": sharpe_value, "fmt": "0.00",
+         "subtitle": sharpe_sub, "accent": COLOR_GOLD},
+    ]
+
+
+# ─── Charts ──────────────────────────────────────────────────────────────────
+
+def _write_helper(ws, col, header, rows, fmt=None):
+    ws.cell(row=1, column=col, value=header[0])
+    ws.cell(row=1, column=col + 1, value=header[1])
+    for i, (label, val) in enumerate(rows):
+        ws.cell(row=2 + i, column=col, value=label)
+        cell = ws.cell(row=2 + i, column=col + 1, value=val)
+        if fmt:
+            cell.number_format = fmt
+    return 1 + len(rows)
+
+
+def _build_equity_chart(ws, points):
+    if not points:
+        _empty_box(ws, _SLOTS[0], _CHART_TOP, _SLOTS[2] + 1, _CHART_BOTTOM,
+                   "EQUITY CURVE — appears after your first closed trade")
         return
-
-    eq = _EQ_COL
-    num_pts = len(equity_points)
-    last_row = 1 + num_pts
-
-    # Write data to helper columns AA-AB
-    ws.cell(row=1, column=eq, value="Date")
-    ws.cell(row=1, column=eq + 1, value="Cumulative P&L")
-    for i, (label, val) in enumerate(equity_points):
-        r = 2 + i
-        ws.cell(row=r, column=eq, value=label)
-        ws.cell(row=r, column=eq + 1, value=val)
-        ws.cell(row=r, column=eq + 1).number_format = "$#,##0.00"
-
+    last = _write_helper(ws, _EQ_COL, ("Date", "Cumulative P&L"), points, _MONEY)
     chart = LineChart()
-    chart.visible_cells_only = False
-    chart.width = _EQUITY_WIDTH
-    chart.height = _CHART_HEIGHT
-    chart.legend = None
-    chart.title = "EQUITY CURVE"
-
-    data_ref = Reference(ws, min_col=eq + 1, min_row=1, max_row=last_row)
-    chart.add_data(data_ref, titles_from_data=True)
-    cat_ref = Reference(ws, min_col=eq, min_row=2, max_row=last_row)
-    chart.set_categories(cat_ref)
-
-    # Style the line
-    series = chart.series[0]
-    series.graphicalProperties.line.solidFill = COLOR_BLUE
-    series.graphicalProperties.line.width = 28000
-    series.smooth = True
-
-    # Axes
-    chart.x_axis.title = None
-    chart.x_axis.delete = False
-    chart.x_axis.axPos = "b"
-    chart.y_axis.title = None
-    chart.y_axis.delete = False
-    chart.y_axis.axPos = "l"
+    chart.add_data(Reference(ws, min_col=_EQ_COL + 1, min_row=1, max_row=last), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=_EQ_COL, min_row=2, max_row=last))
+    style_dark_chart(chart, "EQUITY CURVE  ·  cumulative realized P&L")
+    line = chart.series[0].graphicalProperties.line
+    line.solidFill = COLOR_GREEN if points[-1][1] >= 0 else COLOR_RED
+    line.width = 32000
+    chart.series[0].smooth = False
     chart.y_axis.numFmt = "$#,##0"
+    place_chart(ws, chart, _SLOTS[0], _CHART_TOP, _SLOTS[2] + 1, _CHART_BOTTOM)
 
-    ws.add_chart(chart, "A9")
 
-
-def _build_monthly_pnl_chart(ws, monthly_data):
-    """Build monthly P&L bar chart anchored at F9, ~12cm x 11cm."""
-    if not monthly_data:
-        return
-
-    mc = _MONTHLY_COL
-    num_pts = len(monthly_data)
-    last_row = 1 + num_pts
-
-    # Write data to helper columns AC-AD
-    ws.cell(row=1, column=mc, value="Month")
-    ws.cell(row=1, column=mc + 1, value="P&L")
-    for i, (label, val) in enumerate(monthly_data):
-        r = 2 + i
-        ws.cell(row=r, column=mc, value=label)
-        ws.cell(row=r, column=mc + 1, value=val)
-        ws.cell(row=r, column=mc + 1).number_format = "$#,##0.00"
+def _build_r_distribution_chart(ws, n):
+    """Histogram of R multiples — live COUNTIFS over Trade_Log!X."""
+    x = _tl("X", n)
+    rows = []
+    for label, lo, hi, _ in _R_BINS:
+        crit = []
+        if lo is not None:
+            crit.append(f'{x},">={lo}"')
+        if hi is not None:
+            crit.append(f'{x},"<{hi}"')
+        rows.append((label, f"=COUNTIFS({','.join(crit)})"))
+    last = _write_helper(ws, _RDIST_COL, ("Bucket", "Trades"), rows)
 
     chart = BarChart()
-    chart.visible_cells_only = False
-    chart.width = _MONTHLY_WIDTH
-    chart.height = _CHART_HEIGHT
-    chart.legend = None
-    chart.title = "MONTHLY P&L"
-
-    data_ref = Reference(ws, min_col=mc + 1, min_row=1, max_row=last_row)
-    chart.add_data(data_ref, titles_from_data=True)
-    cat_ref = Reference(ws, min_col=mc, min_row=2, max_row=last_row)
-    chart.set_categories(cat_ref)
-
-    # Color each bar green/red based on value
+    chart.add_data(Reference(ws, min_col=_RDIST_COL + 1, min_row=1, max_row=last), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=_RDIST_COL, min_row=2, max_row=last))
+    style_dark_chart(chart, "R-MULTIPLE DISTRIBUTION")
+    chart.gapWidth = 40
     series = chart.series[0]
-    for i, (_, val) in enumerate(monthly_data):
-        pt = DataPoint(idx=i)
-        fill_color = COLOR_GREEN if val >= 0 else COLOR_RED
-        pt.graphicalProperties.solidFill = fill_color
-        series.data_points.append(pt)
-
-    # Axes
-    chart.x_axis.title = None
-    chart.x_axis.delete = False
-    chart.x_axis.axPos = "b"
-    chart.y_axis.title = None
-    chart.y_axis.delete = False
-    chart.y_axis.axPos = "l"
-    chart.y_axis.numFmt = "$#,##0"
-
-    ws.add_chart(chart, "G9")
-
-
-def _build_winloss_chart(ws, journal_data, n):
-    """Build win/loss/break-even bar chart anchored at K9, ~10cm x 11cm."""
-    closed = [r for r in journal_data[1:] if r[12] is not None and r[14] is not None]
-    wins = sum(1 for r in closed if r[14] > 0)
-    losses = sum(1 for r in closed if r[14] < 0)
-    breakeven = sum(1 for r in closed if r[14] == 0)
-
-    if wins == 0 and losses == 0 and breakeven == 0:
-        return
-
-    wc = _WINLOSS_COL
-
-    # Write data to helper columns AE-AF
-    ws.cell(row=1, column=wc, value="Category")
-    ws.cell(row=1, column=wc + 1, value="Count")
-    labels = ["Wins", "Losses", "Break Even"]
-    values = [wins, losses, breakeven]
-    colors = [COLOR_GREEN, COLOR_RED, COLOR_BLUE]
-    for i, (lbl, val) in enumerate(zip(labels, values)):
-        ws.cell(row=2 + i, column=wc, value=lbl)
-        ws.cell(row=2 + i, column=wc + 1, value=val)
-
-    chart = BarChart()
-    chart.visible_cells_only = False
-    chart.width = _WINLOSS_WIDTH
-    chart.height = _CHART_HEIGHT
-    chart.legend = None
-    chart.title = "WIN / LOSS"
-
-    data_ref = Reference(ws, min_col=wc + 1, min_row=1, max_row=4)
-    chart.add_data(data_ref, titles_from_data=True)
-    cat_ref = Reference(ws, min_col=wc, min_row=2, max_row=4)
-    chart.set_categories(cat_ref)
-
-    # Color each bar
-    series = chart.series[0]
-    for i, color in enumerate(colors):
+    series.invertIfNegative = False
+    for i, (*_, color) in enumerate(_R_BINS):
         pt = DataPoint(idx=i)
         pt.graphicalProperties.solidFill = color
+        pt.graphicalProperties.line.noFill = True
         series.data_points.append(pt)
-
-    # Data labels showing count on each bar
-    series.dLbls = DataLabelList()
-    series.dLbls.showVal = True
-
-    chart.x_axis.title = None
-    chart.x_axis.delete = False
-    chart.x_axis.axPos = "b"
-    chart.y_axis.title = None
-    chart.y_axis.delete = False
-    chart.y_axis.axPos = "l"
-    chart.y_axis.numFmt = "#,##0"
-
-    ws.add_chart(chart, "L9")
+    series.dLbls = DataLabelList(showVal=True, showSerName=False, showCatName=False,
+                                 showLegendKey=False, showPercent=False, showBubbleSize=False,
+                                 dLblPos="outEnd")
+    series.dLbls.txPr = chart_text(TEXT_HEADER, 900)
+    chart.y_axis.numFmt = "0"
+    chart.y_axis.majorGridlines = None
+    chart.y_axis.delete = True
+    place_chart(ws, chart, _SLOTS[3], _CHART_TOP, _SLOTS[4] + 1, _CHART_BOTTOM)
 
 
-
-# ─── Band 3: Detail Panels ──────────────────────────────────────────────────
-
-_PANEL_ROW = 27  # First data row for detail panels (header at 26)
-
-
-def _write_account_panel(ws, account_data):
-    """Write Account Overview panel at A27:B33."""
-    _panel_header(ws, _PANEL_ROW, 1, "ACCOUNT OVERVIEW")
-    metrics = [
-        ("Starting Capital", account_data["nlv"]),
-        ("Current NLV",      account_data["current_nlv"]),
-        ("Cash Balance",     account_data["cash"]),
-        ("Realized P&L",     account_data["realized_pnl"]),
-        ("Unrealized P&L",   account_data["unrealized_pnl"]),
-        ("Total P&L",        account_data["total_pnl"]),
-    ]
-    for i, (label, val) in enumerate(metrics):
-        _metric_row(ws, _PANEL_ROW + 1 + i, 1, label, val,
-                    bold_val=(i == 5), idx=i)
-    add_pnl_conditional_formatting(ws, "B", _PANEL_ROW + 4, _PANEL_ROW + 6)
+def _build_monthly_chart(ws, monthly, bottom):
+    if not monthly:
+        _empty_box(ws, _SLOTS[0], _BOTTOM_ROW, _SLOTS[1] + 1, bottom, "MONTHLY P&L — no closed months yet")
+        return
+    last = _write_helper(ws, _MONTHLY_COL, ("Month", "P&L"), monthly, _MONEY)
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=_MONTHLY_COL + 1, min_row=1, max_row=last), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=_MONTHLY_COL, min_row=2, max_row=last))
+    style_dark_chart(chart, "MONTHLY P&L")
+    chart.gapWidth = 50
+    chart.series[0].invertIfNegative = False  # Excel paints negative bars white otherwise
+    for i, (_, val) in enumerate(monthly):
+        pt = DataPoint(idx=i)
+        pt.graphicalProperties.solidFill = COLOR_GREEN if val >= 0 else COLOR_RED
+        pt.graphicalProperties.line.noFill = True
+        chart.series[0].data_points.append(pt)
+    chart.y_axis.numFmt = "$#,##0"
+    place_chart(ws, chart, _SLOTS[0], _BOTTOM_ROW, _SLOTS[1] + 1, bottom)
 
 
-def _write_stats_panel(ws, n):
-    """Write Trade Statistics panel at D27:E34."""
-    _panel_header(ws, _PANEL_ROW, 4, "TRADE STATISTICS", COLOR_GREEN)
-    r = _PANEL_ROW
-    stats = [
-        ("Total Trades",    f'=COUNTIF(Trade_Log!O$2:O${n},"<>")',        "#,##0"),
-        ("Win Rate",        f"=IF(E{r + 1}=0,0,E{r + 3}/E{r + 1})",     "0.0%"),
-        ("Wins",            f'=COUNTIF(Trade_Log!T$2:T${n},"Win")',        "#,##0"),
-        ("Losses",          f'=COUNTIF(Trade_Log!T$2:T${n},"Loss")',       "#,##0"),
-        ("Break Even",      f'=COUNTIF(Trade_Log!T$2:T${n},"Break Even")', "#,##0"),
-        ("Avg Hold (days)",
-         f'=IFERROR(SUMPRODUCT((Trade_Log!O$2:O${n}<>"")*1*(Trade_Log!N$2:N${n}-Trade_Log!A$2:A${n}))/COUNTIF(Trade_Log!O$2:O${n},"<>"),0)',
-         "0.0"),
-        ("\u26a0 Missing SL",
-         f'=COUNTIFS(Trade_Log!N$2:N${n},"",Trade_Log!H$2:H${n},"")',
-         "#,##0"),
-    ]
-    for i, (label, formula, fmt) in enumerate(stats):
-        _metric_row(ws, r + 1 + i, 4, label, formula, num_fmt=fmt, idx=i)
-    add_pnl_conditional_formatting(ws, "E", r + 2, r + 2)
-
-    # Red font on Missing SL count when > 0
-    from openpyxl.formatting.rule import CellIsRule
-    missing_sl_cell = f"E{r + 7}"
-    ws.conditional_formatting.add(
-        missing_sl_cell,
-        CellIsRule(operator="greaterThan", formula=["0"],
-                   font=Font(name="Consolas", size=10, color=COLOR_RED, bold=True)),
-    )
+def _empty_box(ws, c1, r1, c2, r2, message):
+    """Placeholder frame where a chart will appear once there is data."""
+    ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+    cell = ws.cell(row=r1, column=c1, value=message)
+    cell.font = _font(TEXT_MUTED, 11, italic=True)
+    cell.alignment = Alignment(horizontal="center", vertical="center")
+    side = Side("thin", BORDER_COLOR)
+    for r in range(r1, r2 + 1):
+        for c in range(c1, c2 + 1):
+            ws.cell(row=r, column=c).border = Border(
+                left=side if c == c1 else None, right=side if c == c2 else None,
+                top=side if r == r1 else None, bottom=side if r == r2 else None)
 
 
-def _write_performance_panel(ws, n):
-    """Write Performance panel at G27:H33."""
-    _panel_header(ws, _PANEL_ROW, 7, "PERFORMANCE", "CE9178")
-    r = _PANEL_ROW
-    perf = [
-        ("Profit Factor",
-         f'=IFERROR(SUMIF(Trade_Log!T$2:T${n},"Win",Trade_Log!R$2:R${n})/ABS(SUMIF(Trade_Log!T$2:T${n},"Loss",Trade_Log!R$2:R${n})),0)',
-         "0.00"),
-        ("Avg Win",
-         f'=IFERROR(AVERAGEIF(Trade_Log!T$2:T${n},"Win",Trade_Log!R$2:R${n}),0)',
-         "$#,##0.00"),
-        ("Avg Loss",
-         f'=IFERROR(AVERAGEIF(Trade_Log!T$2:T${n},"Loss",Trade_Log!R$2:R${n}),0)',
-         "$#,##0.00"),
-        ("Largest Win",
-         f'=IFERROR(MAXIFS(Trade_Log!R$2:R${n},Trade_Log!T$2:T${n},"Win"),0)',
-         "$#,##0.00"),
-        ("Largest Loss",
-         f'=IFERROR(MINIFS(Trade_Log!R$2:R${n},Trade_Log!T$2:T${n},"Loss"),0)',
-         "$#,##0.00"),
-        ("Expectancy",
-         f"=IF(E{r + 1}=0,0,B{r + 6}/E{r + 1})",
-         "$#,##0.00"),
-    ]
-    for i, (label, formula, fmt) in enumerate(perf):
-        _metric_row(ws, r + 1 + i, 7, label, formula, num_fmt=fmt, idx=i)
-    add_pnl_conditional_formatting(ws, "H", r + 2, r + 6)
+# ─── Detail Panels ───────────────────────────────────────────────────────────
+
+def _panel(ws, slot, title, accent, rows):
+    """Write a panel: header + up to _PANEL_ROWS (label, value, fmt[, rules]) rows."""
+    c1, c2 = slot, slot + 1
+    hdr = _merge(ws, _PANEL_ROW, c1, c2, title)
+    hdr.font = _font(accent, 10, bold=True)
+    hdr.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    for c in (c1, c2):
+        cell = ws.cell(row=_PANEL_ROW, column=c)
+        cell.fill = FILL_HEADER
+        cell.border = Border(top=Side("medium", accent), bottom=Side("thin", BORDER_COLOR))
+
+    for i, spec in enumerate(rows):
+        label, value, fmt = spec[:3]
+        rules = spec[3] if len(spec) > 3 else []
+        r = _PANEL_ROW + 1 + i
+        fill = FILL_PRIMARY if i % 2 == 0 else FILL_ALT
+        lbl = ws.cell(row=r, column=c1, value=label)
+        lbl.font = _font(TEXT_PRIMARY, 10)
+        lbl.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        val = ws.cell(row=r, column=c2, value=value)
+        val.font = _font(TEXT_HEADER, 10, bold=True)
+        val.number_format = fmt
+        val.alignment = Alignment(horizontal="right", vertical="center", indent=1)
+        for cell in (lbl, val):
+            cell.fill = fill
+            cell.border = Border(bottom=Side("thin", BORDER_COLOR))
+        for rule in rules:
+            ws.conditional_formatting.add(val.coordinate, rule)
 
 
-def _write_streaks_panel(ws, streak_data, drawdown_data):
-    """Write Streaks & Risk panel at J27:K33."""
-    _panel_header(ws, _PANEL_ROW, 10, "STREAKS & RISK", "DCDCAA")
-    r = _PANEL_ROW
-    metrics = [
-        ("Current Streak",   streak_data["current_streak"],   "+#,##0;-#,##0;0"),
-        ("Max Win Streak",   streak_data["max_win_streak"],   "#,##0"),
-        ("Max Loss Streak",  streak_data["max_loss_streak"],  "#,##0"),
-        ("Max Drawdown",     drawdown_data["max_drawdown"],   "$#,##0.00"),
-        ("Max DD %",         drawdown_data["max_drawdown_pct"], "0.0%"),
-        ("Current DD",       drawdown_data["current_drawdown"], "$#,##0.00"),
-    ]
-    for i, (label, val, fmt) in enumerate(metrics):
-        _metric_row(ws, r + 1 + i, 10, label, val, num_fmt=fmt, idx=i)
+def _account_panel(ws, account):
+    start = account["nlv"]
+    pnl = _pnl_rules(10)
+    _panel(ws, _SLOTS[0], "ACCOUNT", COLOR_BLUE, [
+        ("Starting Capital", start, _MONEY),
+        ("Current NLV", account["current_nlv"], _MONEY),
+        ("Cash Balance", account["cash"], _MONEY),
+        ("Realized P&L", account["realized_pnl"], _SIGNED_MONEY, pnl),
+        ("Unrealized P&L", account["unrealized_pnl"], _SIGNED_MONEY, pnl),
+        ("Total P&L", account["total_pnl"], _SIGNED_MONEY, pnl),
+        ("Realized Return", account["realized_pnl"] / start if start else 0, "+0.00%;-0.00%", pnl),
+        ("NLV Change", (account["current_nlv"] - start) / start if start else 0, "+0.00%;-0.00%", pnl),
+    ])
 
 
-def _write_risk_panel(ws):
-    """Write Risk Calculator panel at M27:N35 (compressed 2-column layout)."""
-    r = _PANEL_ROW
-    _panel_header(ws, r, 13, "RISK CALCULATOR", "DCDCAA")
+def _risk_adjusted_panel(ws, ratios, dd):
+    def ratio(v):
+        return "n/a" if v is None else round(v, 2)
 
-    # Row 28: Entry Price input
-    _metric_row(ws, r + 1, 13, "Entry Price", None, idx=0)
-    _input_cell(ws, r + 1, 14)
-
-    # Row 29: Stop Loss input
-    _metric_row(ws, r + 2, 13, "Stop Loss", None, idx=1)
-    _input_cell(ws, r + 2, 14)
-
-    # Row 30: Risk / Share (computed)
-    _metric_row(ws, r + 3, 13, "Risk / Share",
-                f"=IF(N{r + 1}>N{r + 2},N{r + 1}-N{r + 2},0)", idx=2)
-
-    # Rows 31-33: Dollar risk amount + shares for 1%/2%/3%
-    nlv_ref = f"B{_PANEL_ROW + 2}"
-    risk_per_share = f"N{r + 3}"
-    risks = [(1, 0.01), (2, 0.02), (3, 0.03)]
-    for i, (pct_label, pct) in enumerate(risks):
-        row = r + 4 + i * 2
-        # Dollar risk amount
-        _metric_row(ws, row, 13, f"{pct_label}% Risk", f"={nlv_ref}*{pct}",
-                    num_fmt="$#,##0.00", idx=i * 2)
-        # Shares to buy
-        dollar_ref = f"N{row}"
-        formula = f"=IF({risk_per_share}=0,0,FLOOR({dollar_ref}/{risk_per_share},1))"
-        _metric_row(ws, row + 1, 13, f"  Shares", formula,
-                    num_fmt="#,##0", idx=i * 2 + 1)
+    calmar = None
+    if ratios["ann_return"] is not None and dd["max_pct"] > 0:
+        calmar = ratios["ann_return"] / dd["max_pct"]
+    good = [CellIsRule(operator="greaterThanOrEqual", formula=["1"], font=_font(COLOR_GREEN, 10, True)),
+            CellIsRule(operator="lessThan", formula=["0"], font=_font(COLOR_RED, 10, True))]
+    _panel(ws, _SLOTS[1], "RISK-ADJUSTED", COLOR_PURPLE, [
+        ("Sharpe Ratio", ratio(ratios["sharpe"]), "0.00", good),
+        ("Sortino Ratio", ratio(ratios["sortino"]), "0.00", good),
+        ("Calmar Ratio", ratio(calmar), "0.00", good),
+        ("Volatility (ann.)", "n/a" if ratios["volatility"] is None else ratios["volatility"], "0.0%"),
+        ("Return (ann.)", "n/a" if ratios["ann_return"] is None else ratios["ann_return"],
+         "+0.0%;-0.0%", _pnl_rules(10)),
+        ("Max Drawdown", -dd["max"], _SIGNED_MONEY, _pnl_rules(10)),
+        ("Max Drawdown %", -dd["max_pct"], "0.00%", _pnl_rules(10)),
+        ("Current Drawdown", -dd["current"], _SIGNED_MONEY, _pnl_rules(10)),
+    ])
 
 
-def _input_cell(ws, row, col, num_fmt="$#,##0.00"):
-    """Style a user-editable input cell with gold font + alt background."""
-    cell = ws.cell(row=row, column=col)
-    cell.font = Font(name="Consolas", size=10, color="DCDCAA", bold=True)
-    cell.fill = FILL_ALT
-    cell.border = THIN_BORDER
-    cell.number_format = num_fmt
-    cell.alignment = Alignment(horizontal="right", vertical="center")
-    return cell
+def _r_panel(ws, n):
+    x, v, b = _tl("X", n), _tl("V", n), _tl("B", n)
+    r_rules = _pnl_rules(10)
+    _panel(ws, _SLOTS[2], "R-MULTIPLE", COLOR_GREEN, [
+        ("Expectancy", f'=IFERROR(AVERAGE({x}),"—")', R_FORMAT, r_rules),
+        ("Avg Winner", f'=IFERROR(AVERAGEIF({x},">0"),"—")', R_FORMAT, r_rules),
+        ("Avg Loser", f'=IFERROR(AVERAGEIF({x},"<0"),"—")', R_FORMAT, r_rules),
+        ("Best Trade", f'=IF(COUNT({x})=0,"—",MAX({x}))', R_FORMAT, r_rules),
+        ("Worst Trade", f'=IF(COUNT({x})=0,"—",MIN({x}))', R_FORMAT, r_rules),
+        ("Total R", f"=SUM({x})", R_FORMAT, r_rules),
+        ("Trades ≥ 2R", f'=COUNTIF({x},">=2")', "#,##0"),
+        ("Stop Coverage", f"=IFERROR(COUNT({v})/COUNTA({b}),0)", "0%",
+         [CellIsRule(operator="lessThan", formula=["0.9"], font=_font(COLOR_RED, 10, True))]),
+    ])
+
+
+def _trade_stats_panel(ws, journal_data, n, streak_data):
+    closed = metrics.closed_trades(journal_data)
+    wins = [r for r in closed if r[14] > 0]
+    losses = [r for r in closed if r[14] < 0]
+
+    def avg(vals):
+        return sum(vals) / len(vals) if vals else 0.0
+
+    def hold(rows):
+        return avg([(r[12] - r[0]).days for r in rows])
+
+    _panel(ws, _SLOTS[3], "TRADE STATS", COLOR_ORANGE, [
+        ("Closed / Open", f'=COUNTIF({_tl("N", n)},"<>")&" / "&COUNTIFS({_tl("B", n)},"<>",{_tl("N", n)},"")',
+         "@"),
+        ("Avg Win", avg([r[14] for r in wins]), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Avg Loss", avg([r[14] for r in losses]), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Largest Win", max((r[14] for r in wins), default=0), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Largest Loss", min((r[14] for r in losses), default=0), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Avg Hold — Wins", hold(wins), '0.0" d"'),
+        ("Avg Hold — Losses", hold(losses), '0.0" d"'),
+        ("Max Win / Loss Run", f"{streak_data['max_win']}W / {streak_data['max_loss']}L", "@"),
+    ])
+
+
+def _discipline_panel(ws, n, activity, streak_data, journal_stats):
+    b, j, k, h, nn = (_tl(c, n) for c in "BJKHN")
+    helper = f"${get_column_letter(_HELPER_COL)}$2"
+    ws.cell(row=1, column=_HELPER_COL, value="Journal %")
+    ws.cell(row=2, column=_HELPER_COL, value=f'=IFERROR(COUNTIFS({j},"<>",{k},"<>")/COUNTA({b}),0)')
+
+    bar = (f'=REPT("█",ROUND({helper}*10,0))&REPT("░",10-ROUND({helper}*10,0))'
+           f'&"  "&TEXT({helper},"0%")')
+    stats = journal_stats or {}
+    level = stats.get("level")
+    level_text = f"LV {level['level']} · {level['title']}" if level else "LV 1 · Rookie"
+    jstreak = stats.get("streak", 0)
+    cur = streak_data["current"]
+    cur_text = f"{cur:+d} {'W' if cur > 0 else 'L' if cur < 0 else ''}".strip()
+
+    busy_rule = [CellIsRule(operator="greaterThan", formula=["3"], font=_font(COLOR_RED, 10, True))]
+    _panel(ws, _SLOTS[4], "DISCIPLINE", COLOR_GOLD, [
+        ("Journal Complete", bar, "@"),
+        ("Open w/o Stop", f'=COUNTIFS({b},"<>",{nn},"",{h},"")', "#,##0",
+         [CellIsRule(operator="greaterThan", formula=["0"], font=_font(COLOR_RED, 10, True))]),
+        ("Entries / Active Day", round(activity["avg_per_day"], 1), "0.0", busy_rule),
+        ("Max Entries in a Day", activity["max_per_day"], "0", busy_rule),
+        ("Current Run", cur_text, "@"),
+        ("Journal Level", level_text, "@"),
+        ("Journal Streak", f"{jstreak} day{'s' if jstreak != 1 else ''}" + (" 🔥" if jstreak >= 3 else ""), "@"),
+        ("Total XP", stats.get("xp", 0), '#,##0" XP"'),
+    ])
+    bar_cell = f"{get_column_letter(_SLOTS[4] + 1)}{_PANEL_ROW + 1}"
+    ws.conditional_formatting.add(bar_cell, FormulaRule(formula=[f"{helper}>=0.9"], font=_font(COLOR_GREEN, 10, True)))
+    ws.conditional_formatting.add(bar_cell, FormulaRule(formula=[f"{helper}<0.6"], font=_font(COLOR_RED, 10, True)))
+    ws.conditional_formatting.add(bar_cell, FormulaRule(formula=[f"{helper}<0.9"], font=_font(COLOR_GOLD, 10, True)))
+
+
+# ─── Setup Edge ──────────────────────────────────────────────────────────────
+
+def _setup_edge_table(ws, n, strategies):
+    """Per-strategy scorecard, live formulas over Trade_Log columns J/N/T/R/X."""
+    cols = [_SLOTS[2], _SLOTS[2] + 1, _SLOTS[3], _SLOTS[3] + 1, _SLOTS[4], _SLOTS[4] + 1]
+    headers = ["SETUP", "CLOSED", "WIN %", "NET P&L", "AVG R", "TOTAL R"]
+    r0 = _BOTTOM_ROW
+    span = range(_SLOTS[2], _LAST_COL + 1)
+    for c in span:
+        ws.cell(row=r0, column=c).fill = FILL_HEADER
+        ws.cell(row=r0, column=c).border = Border(top=Side("medium", COLOR_BLUE))
+    for c, h in zip(cols, headers):
+        cell = ws.cell(row=r0, column=c, value=h)
+        cell.font = _font(TEXT_MUTED, 9, bold=True)
+        cell.alignment = Alignment(horizontal="center" if h != "SETUP" else "left", vertical="center",
+                                   indent=1 if h == "SETUP" else 0)
+
+    if not strategies:
+        cell = _merge(ws, r0 + 1, _SLOTS[2], _LAST_COL,
+                      "Tag trades with a Strategy to see which setups actually pay you")
+        cell.font = _font(TEXT_MUTED, 10, italic=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        return r0 + 1
+
+    j, nn, t, rr, x = (_tl(c, n) for c in "JNTRX")
+    for i, name in enumerate(strategies):
+        r = r0 + 1 + i
+        crit = '""' if name == "UNTAGGED" else f"{get_column_letter(cols[0])}{r}"
+        fill = FILL_PRIMARY if i % 2 == 0 else FILL_ALT
+        values = [
+            (name, "@"),
+            (f'=COUNTIFS({j},{crit},{nn},"<>")', "#,##0"),
+            (f'=IF({get_column_letter(cols[1])}{r}=0,"—",COUNTIFS({j},{crit},{t},"Win")/{get_column_letter(cols[1])}{r})',
+             "0%"),
+            (f"=SUMIFS({rr},{j},{crit})", _SIGNED_MONEY),
+            (f'=IFERROR(AVERAGEIFS({x},{j},{crit}),"—")', R_FORMAT),
+            (f"=SUMIFS({x},{j},{crit})", R_FORMAT),
+        ]
+        for c in span:
+            ws.cell(row=r, column=c).fill = fill
+        for c, (val, fmt) in zip(cols, values):
+            cell = ws.cell(row=r, column=c, value=val)
+            cell.number_format = fmt
+            cell.font = _font(TEXT_HEADER, 10)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        name_cell = ws.cell(row=r, column=cols[0])
+        bg, fg = STRATEGIES.get(name, (BG_HEADER, TEXT_MUTED))
+        name_cell.fill = PatternFill("solid", fgColor=bg)
+        name_cell.font = _font(fg, 10, bold=True)
+        name_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        for c in cols[3:]:
+            ref = f"{get_column_letter(c)}{r}"
+            for rule in _pnl_rules(10):
+                ws.conditional_formatting.add(ref, rule)
+        ws.row_dimensions[r].height = 22
+    return r0 + len(strategies)
+
+
+def _strategies_in_log(wb, n) -> list[str]:
+    tl = wb["Trade_Log"]
+    counts: dict[str, int] = {}
+    untagged = False
+    for r in range(2, n + 1):
+        val = tl.cell(row=r, column=10).value
+        if val:
+            counts[str(val)] = counts.get(str(val), 0) + 1
+        elif tl.cell(row=r, column=2).value:
+            untagged = True
+    names = sorted(counts, key=lambda s: -counts[s])
+    return names + (["UNTAGGED"] if untagged and names else [])
 
 
 # ─── Layout ──────────────────────────────────────────────────────────────────
 
 def _apply_layout(ws):
-    """Apply column widths, row heights, dark fill, hide gridlines & helper cols."""
-    ws.sheet_view.showGridLines = False
+    for c in range(1, _FILL_COLS + 1):
+        letter = get_column_letter(c)
+        if c in _SPACERS:
+            ws.column_dimensions[letter].width = _SPACER_W
+        elif c in _SLOTS:
+            ws.column_dimensions[letter].width = _LABEL_W
+        elif c - 1 in _SLOTS:
+            ws.column_dimensions[letter].width = _VALUE_W
+        else:
+            ws.column_dimensions[letter].width = 8
+    for r in range(_CHART_TOP, _CHART_BOTTOM + 1):
+        ws.row_dimensions[r].height = 19
+    for r in range(_PANEL_ROW, _PANEL_ROW + _PANEL_ROWS + 1):
+        ws.row_dimensions[r].height = 22
 
-    # Column widths — main panels
-    for letter, width in _COL_WIDTHS.items():
-        ws.column_dimensions[letter].width = width
-    # Filler columns — pad out to fill screen with dark background
-    for col_num in range(15, _FILL_COLS + 1):
-        ws.column_dimensions[get_column_letter(col_num)].width = 8
-
-    # Detail panel row heights
-    ws.row_dimensions[_PANEL_ROW].height = 28  # header row
-    for r in range(_PANEL_ROW + 1, _PANEL_ROW + 10):
-        ws.row_dimensions[r].height = 24
-
-    # Section header rows
-    ws.row_dimensions[25].height = 8  # spacer before Band 3
-
-    # Dark background fill for visible area
     for r in range(1, _FILL_ROWS + 1):
         for c in range(1, _FILL_COLS + 1):
             cell = ws.cell(row=r, column=c)
-            if cell.fill == PatternFill() or cell.fill is None:
+            if cell.fill is None or cell.fill.fgColor.rgb in (None, "00000000"):
                 cell.fill = FILL_PRIMARY
 
-    ws.freeze_panes = "A2"
+    for c in range(_EQ_COL, _HELPER_COL + 1):
+        ws.column_dimensions[get_column_letter(c)].hidden = True
+
+    ws.sheet_view.showGridLines = False
+    ws.sheet_view.showRowColHeaders = False
     ws.sheet_properties.tabColor = COLOR_BLUE
+    ws.print_area = f"A1:{get_column_letter(_SPACERS[-1])}{_BOTTOM_ROW + 14}"
+    fit_to_page(ws, one_page=True)
 
 
 # ─── Public Entry Point ─────────────────────────────────────────────────────
 
-def build_dashboard_sheet(wb, journal_data: list[list], account_data: dict, n: int):
-    """Build the Dashboard sheet with KPI cards, charts, and detail panels."""
+def build_dashboard_sheet(wb, journal_data: list[list], account_data: dict, n: int,
+                          journal_stats: dict | None = None):
+    """Build the Dashboard sheet. n = last Trade_Log data row."""
     ws = wb.create_sheet("Dashboard")
+    start_date = account_data.get("start_date")
 
-    # ── Compute data ──
-    kpi_values = _compute_kpi_values(journal_data, account_data, n)
-    equity_points = _compute_equity_curve(journal_data)
-    monthly_data = _compute_monthly_pnl(journal_data)
-    streak_data = _compute_streaks(journal_data)
-    drawdown_data = _compute_drawdown(equity_points)
+    k = metrics.kpis(journal_data)
+    points = metrics.equity_curve(journal_data)
+    dd = metrics.drawdown(points, account_data["nlv"])
+    ratios = metrics.risk_adjusted(journal_data, account_data["nlv"], start_date)
+    activity = metrics.activity(journal_data, start_date)
+    streak_data = metrics.streaks(journal_data)
 
-    # ── Band 1: Title + KPI Cards (rows 1-7) ──
-    _write_title(ws)
-    _write_kpi_cards(ws, kpi_values)
+    _write_title(ws, activity, start_date)
+    _write_kpi_cards(ws, _kpi_cards(k, account_data, ratios, n))
 
-    # ── Band 2: Charts (rows 8-24) ──
-    _write_section_header(ws, 8, "ANALYTICS")
-    _build_equity_chart(ws, equity_points)
-    _build_monthly_pnl_chart(ws, monthly_data)
-    _build_winloss_chart(ws, journal_data, n)
+    _write_section(ws, 10, "EQUITY  ·  R DISTRIBUTION")
+    _build_equity_chart(ws, points)
+    _build_r_distribution_chart(ws, n)
 
-    # ── Band 3: Detail Panels (rows 25-35) ──
-    _write_section_header(ws, 26, "DETAILED METRICS")
-    _write_account_panel(ws, account_data)
-    _write_stats_panel(ws, n)
-    _write_performance_panel(ws, n)
-    _write_streaks_panel(ws, streak_data, drawdown_data)
-    _write_risk_panel(ws)
+    _write_section(ws, 28, "DETAILED METRICS")
+    _account_panel(ws, account_data)
+    _risk_adjusted_panel(ws, ratios, dd)
+    _r_panel(ws, n)
+    _trade_stats_panel(ws, journal_data, n, streak_data)
+    _discipline_panel(ws, n, activity, streak_data, journal_stats)
 
-    # ── Layout & finishing touches ──
+    _write_section(ws, _BOTTOM_ROW - 1, "MONTHLY  ·  SETUP EDGE")
+    last_row = _setup_edge_table(ws, n, _strategies_in_log(wb, n))
+    _build_monthly_chart(ws, metrics.monthly_pnl(journal_data), max(last_row, _BOTTOM_ROW + 12))
+
     _apply_layout(ws)
-
-    # Hide helper columns AA-AF
-    for col_letter in ("AA", "AB", "AC", "AD", "AE", "AF"):
-        ws.column_dimensions[col_letter].hidden = True

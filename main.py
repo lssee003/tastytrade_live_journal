@@ -91,6 +91,7 @@ async def run_journal_update(args):
         "nlv": portfolio["nlv"],
         "current_nlv": portfolio["current_nlv"],
         "cash": portfolio["cash"],
+        "start_date": config.get("start_date"),
     }
     create_live_journal(journal_data, market_data, account_data, portfolio["stop_orders"])
 
