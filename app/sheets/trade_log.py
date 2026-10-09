@@ -3,10 +3,10 @@
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.cell.text import InlineFont
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from app.theme import apply_dark_theme, add_pnl_conditional_formatting
+from app.theme import COLOR_GREEN, COLOR_RED, apply_dark_theme, add_pnl_conditional_formatting, cf_fill
 
 # Cycling accent colors for tag runs (Bloomberg-friendly palette)
 _TAG_COLORS = ["4EC9B0", "569CD6", "C586C0", "CE9178", "DCDCAA", "9CDCFE"]
@@ -31,6 +31,12 @@ STRATEGIES = {
 }
 STRATEGY_LIST = list(STRATEGIES.keys())
 
+# Trade_Log columns persisted across rebuilds, in read_manual_columns() order:
+# SL H, Strategy J, Rationale K, Star L, Notes M, AAR Q, Init SL V
+MANUAL_COLS = (8, 10, 11, 12, 13, 17, 22)
+
+R_FORMAT = '+0.00"R";-0.00"R";0.00"R"'
+
 
 def _to_pills(text: str) -> "CellRichText | str":
     """Format comma-separated rationale as colored rich-text tags separated by ·"""
@@ -54,7 +60,8 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
     # Insert "Max Loss" column (I) between SL and Strategy
     original_headers = journal_data[0]
     headers = original_headers[:8] + ["Max Loss"] + original_headers[8:]
-    extended = headers + ["Realized P&L", "Cumulative P&L", "Win/Loss", "% Return"]
+    extended = headers + ["Real P&L", "Cum P&L", "Win/Loss", "% Return",
+                          "Init SL", "1R $", "R Multiple"]
     for c, h in enumerate(extended, 1):
         ws.cell(row=1, column=c, value=h)
 
@@ -75,13 +82,14 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         for c in range(8, 16):
             ws.cell(row=r, column=c + 2, value=row_data[c])
 
-        # Restore user-entered manual columns (SL H, Strategy J, Rationale K, Star L, Notes M)
+        # Restore user-entered manual columns (SL H, Strategy J, Rationale K,
+        # Star L, Notes M, AAR Q, Init SL V)
         is_open = row_data[12] is None  # no closing date
         if manual_data:
             key = (row_data[0], row_data[1], row_data[4])  # Date, Ticker, Option
             saved = manual_data.get(key)
             if saved:
-                for col, val in zip((8, 10, 11, 12, 13, 17), saved):
+                for col, val in zip(MANUAL_COLS, saved):
                     if col == 8 and not is_open:
                         continue  # never restore SL for closed positions
                     if val is not None:
@@ -99,6 +107,12 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
             if stop_price is not None:
                 ws.cell(row=r, column=8, value=stop_price)
 
+        # V: Init SL — the first stop ever seen for this trade. Frozen once set,
+        # so trailing the live stop later doesn't shrink 1R after the fact.
+        init_sl = ws.cell(row=r, column=22)
+        if init_sl.value is None and is_open and ws.cell(row=r, column=8).value is not None:
+            init_sl.value = ws.cell(row=r, column=8).value
+
         # R: Realized P&L (100x multiplier for options)
         ws.cell(row=r, column=18, value=f'=IF(O{r}="",0,(O{r}-C{r})*D{r}*IF(E{r}<>"",100,1))')
         # S: Cumulative P&L (sum all closed P&L up to and including this row's date)
@@ -114,9 +128,18 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         # U: % Return
         ws.cell(row=r, column=21, value=f'=IF(O{r}="","",R{r}/ABS(C{r}*D{r}*IF(E{r}<>"",100,1)))')
         ws.cell(row=r, column=21).number_format = "0.00%"
+        # W: 1R $ — initial risk; blank when the stop sits on the wrong side of entry
+        if settlement:
+            ws.cell(row=r, column=23, value="")
+        else:
+            ws.cell(row=r, column=23,
+                    value=f'=IF(V{r}="","",IF((C{r}-V{r})*D{r}>0,(C{r}-V{r})*D{r}*IF(E{r}<>"",100,1),""))')
+        # X: R Multiple — realized P&L in units of initial risk
+        ws.cell(row=r, column=24, value=f'=IF(OR(O{r}="",W{r}=""),"",R{r}/W{r})')
+        ws.cell(row=r, column=24).number_format = R_FORMAT
 
     for r in range(2, n + 1):
-        for col in (3, 8, 9, 15, 16, 18, 19):
+        for col in (3, 8, 9, 15, 16, 18, 19, 22, 23):
             ws.cell(row=r, column=col).number_format = "#,##0.00"
         ws.cell(row=r, column=1).number_format = "DD-MM-YYYY"
         ws.cell(row=r, column=7).number_format = "DD-MM-YYYY"
@@ -125,9 +148,10 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
     col_widths = {
         "A": 11, "B": 8, "C": 10, "D": 7, "E": 14, "F": 6, "G": 12,
         "H": 9, "I": 12, "J": 18, "K": 50, "L": 5, "M": 28, "N": 14, "O": 10,
-        "P": 14, "Q": 24, "R": 14, "S": 16, "T": 12, "U": 10,
+        "P": 14, "Q": 24, "R": 11, "S": 11, "T": 12, "U": 10,
+        "V": 10, "W": 11, "X": 12,
     }
-    apply_dark_theme(ws, num_cols=21, data_end=n, col_widths=col_widths)
+    apply_dark_theme(ws, num_cols=24, data_end=n, col_widths=col_widths)
 
     # Strategy column (J): dropdown + pill conditional formatting
     if n >= 2:
@@ -145,7 +169,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
                 f"J2:J{n}",
                 FormulaRule(
                     formula=[f'$J2="{strategy}"'],
-                    fill=PatternFill("solid", fgColor=bg_hex),
+                    fill=cf_fill(bg_hex),
                     font=Font(name="Consolas", size=11, color=fg_hex, bold=True),
                 ),
             )
@@ -168,10 +192,33 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
                 f"T2:T{n}",
                 FormulaRule(
                     formula=[f'$T2="{label}"'],
-                    fill=PatternFill("solid", fgColor="242427"),
+                    fill=cf_fill("242427"),
                     font=Font(name="Consolas", size=11, color="6E6E6E", italic=True),
                 ),
             )
+
+    if n >= 2:
+        add_pnl_conditional_formatting(ws, "X", 2, n)
+        # Big winners (2R+) get a highlighted pill; stop-overruns (worse than -1.2R) get flagged
+        ws.conditional_formatting.add(
+            f"X2:X{n}",
+            FormulaRule(formula=['AND(ISNUMBER($X2),$X2>=2)'],
+                        fill=cf_fill("0F3D33"),
+                        font=Font(name="Consolas", size=11, color=COLOR_GREEN, bold=True)),
+        )
+        ws.conditional_formatting.add(
+            f"X2:X{n}",
+            FormulaRule(formula=['AND(ISNUMBER($X2),$X2<-1.2)'],
+                        fill=cf_fill("4A1414"),
+                        font=Font(name="Consolas", size=11, color=COLOR_RED, bold=True)),
+        )
+        # Init SL on the wrong side of entry (no valid 1R) → amber
+        ws.conditional_formatting.add(
+            f"V2:V{n}",
+            FormulaRule(formula=['AND($V2<>"",$W2="",$T2<>"Exercised",$T2<>"Assigned")'],
+                        fill=cf_fill("5C4400"),
+                        font=Font(name="Consolas", size=11, color="FFFFFF", bold=True)),
+        )
 
     # Red warning on empty SL cells for open positions (no closing date in N)
     if n >= 2:
@@ -179,7 +226,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
             f"H2:H{n}",
             FormulaRule(
                 formula=['AND($H2="",$N2="")'],
-                fill=PatternFill("solid", fgColor="8B0000"),
+                fill=cf_fill("8B0000"),
                 font=Font(name="Consolas", size=11, color="FFFFFF", bold=True),
             ),
         )

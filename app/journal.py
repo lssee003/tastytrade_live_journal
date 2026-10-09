@@ -71,9 +71,9 @@ def _strip_pills(val) -> str | None:
 def read_manual_columns() -> dict[tuple, tuple]:
     """Read user-entered manual columns from existing Trade_Log sheet.
 
-    Returns a dict keyed by (Date, Ticker, Entry, Qty, Option) mapping to
-    (SL, Strategy, Rationale, Star, Notes) values.  Returns empty dict if
-    the file doesn't exist or has no manual data.
+    Returns a dict keyed by (Date, Ticker, Option) mapping to
+    (SL, Strategy, Rationale, Star, Notes, AAR, Init SL) values.  Returns an
+    empty dict if the file doesn't exist or has no manual data.
     """
     if not LIVE_JOURNAL_FILE.exists():
         return {}
@@ -85,13 +85,15 @@ def read_manual_columns() -> dict[tuple, tuple]:
 
     ws = wb["Trade_Log"]
     manual: dict[tuple, tuple] = {}
-    for row in ws.iter_rows(min_row=2, max_col=17, values_only=True):
+    for row in ws.iter_rows(min_row=2, max_col=22, values_only=True):
+        row = tuple(row) + (None,) * (22 - len(row))
         # Key: Date + Ticker + Option only — entry price excluded because the API
         # can compute a slightly different average across runs (multiple fills).
         key = (row[0], row[1], row[4])  # Date, Ticker, Option
-        # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12), Q=AAR(16)
+        # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12),
+        # Q=AAR(16), V=Init SL(21)
         rationale = _strip_pills(row[10])
-        vals = (row[7], row[9], rationale, row[11], row[12], row[16])
+        vals = (row[7], row[9], rationale, row[11], row[12], row[16], row[21])
         if any(v is not None for v in vals):
             manual[key] = vals
     wb.close()
