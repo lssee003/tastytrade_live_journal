@@ -4,6 +4,7 @@ Plain tk widgets are used throughout (macOS ignores bg colours on tk.Button,
 so buttons are clickable Labels). All visuals follow the Bloomberg-dark theme.
 """
 
+import signal
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
@@ -94,7 +95,20 @@ class JournalWindow:
         self._show_card()
         x = (self.root.winfo_screenwidth() - _WIDTH) // 2
         self.root.geometry(f"+{x}+40")
+        # Clicking the notification banner sends SIGUSR1 (see prompt._focus_window).
+        # Python only runs signal handlers between bytecodes, so keep a tick going.
+        signal.signal(signal.SIGUSR1, lambda *_: self.root.after(0, self._bring_to_front))
+        self._tick()
         self.root.mainloop()
+
+    def _tick(self):
+        self.root.after(250, self._tick)
+
+    def _bring_to_front(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.focus_force()
 
     def _on_close(self):
         # Closing mid-session snoozes whatever is left, same as skipping
@@ -111,7 +125,7 @@ class JournalWindow:
         self.lvl_label = tk.Label(inner, font=self.f_mid, bg=BG3, fg=GOLD)
         self.lvl_label.pack(side="left")
         streak = gamify.streak(self.stats)
-        tk.Label(inner, text=f"▲ {streak}-DAY STREAK" if streak else "START A STREAK TODAY",
+        tk.Label(inner, text=f"▲ {streak}-TRADE STREAK" if streak else "START A STREAK",
                  font=self.f_tiny, bg=BG3, fg=ORANGE if streak else FG_MUTED).pack(side="right")
         self.xp_canvas = tk.Canvas(self.top, height=6, bg=BG2, highlightthickness=0)
         self.xp_canvas.pack(fill="x")
@@ -569,9 +583,9 @@ class JournalWindow:
         saved = len(self.cards)
         self._summary_line(box, f"{saved} trade{'s' if saved != 1 else ''} journaled", FG)
         if s["skipped"]:
-            self._summary_line(box, f"{s['skipped']} skipped — back tomorrow. Streak not counted today.", ORANGE)
+            self._summary_line(box, f"{s['skipped']} skipped — back tomorrow. Streak reset to 0.", ORANGE)
         elif s["streak"]:
-            self._summary_line(box, f"▲ {s['streak']}-DAY JOURNALING STREAK", ORANGE, big=True)
+            self._summary_line(box, f"▲ {s['streak']} TRADES JOURNALED IN A ROW", ORANGE, big=True)
 
         for title, desc in s["new_badges"]:
             badge = tk.Frame(box, bg="#2A2140", padx=14, pady=8, highlightthickness=1,

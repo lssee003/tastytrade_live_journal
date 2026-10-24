@@ -68,6 +68,15 @@ def _strip_pills(val) -> str | None:
     return text
 
 
+def header_index(ws, header: str) -> int:
+    """0-based index of a Trade_Log column by its header — computed columns
+    have moved between versions, so readers look them up rather than hardcode."""
+    for i, cell in enumerate(ws[1]):
+        if cell.value == header:
+            return i
+    raise KeyError(header)
+
+
 def read_manual_columns() -> dict[tuple, tuple]:
     """Read user-entered manual columns from existing Trade_Log sheet.
 
@@ -84,16 +93,17 @@ def read_manual_columns() -> dict[tuple, tuple]:
         return {}
 
     ws = wb["Trade_Log"]
+    init_sl = header_index(ws, "Init SL")
     manual: dict[tuple, tuple] = {}
-    for row in ws.iter_rows(min_row=2, max_col=22, values_only=True):
-        row = tuple(row) + (None,) * (22 - len(row))
+    for row in ws.iter_rows(min_row=2, max_col=init_sl + 1, values_only=True):
+        row = tuple(row) + (None,) * (init_sl + 1 - len(row))
         # Key: Date + Ticker + Option only — entry price excluded because the API
         # can compute a slightly different average across runs (multiple fills).
         key = (row[0], row[1], row[4])  # Date, Ticker, Option
         # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12),
-        # Q=AAR(16), V=Init SL(21)
+        # Q=AAR(16), Init SL by header
         rationale = _strip_pills(row[10])
-        vals = (row[7], row[9], rationale, row[11], row[12], row[16], row[21])
+        vals = (row[7], row[9], rationale, row[11], row[12], row[16], row[init_sl])
         if any(v is not None for v in vals):
             manual[key] = vals
     wb.close()

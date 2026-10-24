@@ -11,6 +11,7 @@ Run `python main.py --journal` to work through the whole backlog on demand.
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import openpyxl
 
+from app import gamify
 from app.settings import LIVE_JOURNAL_FILE
 
 log = logging.getLogger("journal")
@@ -63,6 +65,14 @@ def _window_open() -> bool:
         return False
 
 
+def _focus_window():
+    """Ask the open window to jump to the front (handled in prompt_ui)."""
+    try:
+        os.kill(int(_PID_FILE.read_text()), signal.SIGUSR1)
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        pass
+
+
 # ─── Reading the workbook ────────────────────────────────────────────────────
 
 def _trade_key(row) -> str:
@@ -74,7 +84,7 @@ def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
     """Trade_Log rows missing Strategy or Rationale, plus context for the form."""
     if not LIVE_JOURNAL_FILE.exists():
         return [], {}
-    from app.journal import _strip_pills
+    from app.journal import _strip_pills, header_index
 
     wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
     if "Trade_Log" not in wb.sheetnames:
@@ -85,8 +95,11 @@ def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
     snoozed = {} if ignore_snooze else _load_snoozes()
     trades, tag_counts = [], {}
 
-    for row in wb["Trade_Log"].iter_rows(min_row=2, max_col=22, values_only=True):
-        row = list(row) + [None] * (22 - len(row))
+    ws = wb["Trade_Log"]
+    win_loss, init_sl = header_index(ws, "Win/Loss"), header_index(ws, "Init SL")
+    width = max(win_loss, init_sl) + 1
+    for row in ws.iter_rows(min_row=2, max_col=width, values_only=True):
+        row = list(row) + [None] * (width - len(row))
         if row[1] is None:
             continue
         rationale = _strip_pills(row[10])
@@ -100,7 +113,7 @@ def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
         if snoozed.get(key, "") > today:
             continue
         date_val = row[0].strftime("%d %b %Y") if hasattr(row[0], "strftime") else str(row[0] or "")
-        settled = row[19] in ("Exercised", "Assigned")
+        settled = row[win_loss] in ("Exercised", "Assigned")
         trades.append({
             "key": key,
             "date": date_val,
@@ -110,7 +123,7 @@ def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
             "option": row[4],
             "is_open": row[13] is None,
             "pnl": None if settled else row[15],
-            "sl": row[21] if row[21] is not None else row[7],
+            "sl": row[init_sl] if row[init_sl] is not None else row[7],
             "strategy": row[9],
             "rationale": rationale,
             "stars": row[11],
@@ -143,7 +156,10 @@ def _write_entries(entries: list[tuple[str, dict]]):
     time.sleep(2)
 
     wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE))
+    from app.journal import header_index
+
     ws = wb["Trade_Log"]
+    init_sl_col = header_index(ws, "Init SL") + 1
     rows = {}
     for r in range(2, ws.max_row + 1):
         vals = [ws.cell(row=r, column=c).value for c in (1, 2, 3, 4, 5)]
@@ -155,7 +171,7 @@ def _write_entries(entries: list[tuple[str, dict]]):
             log.warning("Trade %s no longer in Trade_Log — entry not saved", key)
             continue
         if data.get("sl") is not None:
-            ws.cell(row=r, column=22, value=data["sl"])         # V Init SL
+            ws.cell(row=r, column=init_sl_col, value=data["sl"])  # Init SL
             if data["is_open"]:
                 ws.cell(row=r, column=8, value=data["sl"])      # H SL
         for field, col in (("strategy", 10), ("rationale", 11), ("stars", 12),
@@ -230,6 +246,12 @@ def _run_prompts_inline():
     except Exception:
         return
     _PENDING_FILE.unlink(missing_ok=True)
+    _journal_with_pid(trades, context)
+
+
+def _journal_with_pid(trades: list[dict], context: dict):
+    """Run the window, advertising its PID so others can find and focus it."""
+    _LOGS.mkdir(exist_ok=True)
     _PID_FILE.write_text(str(os.getpid()))
     try:
         _journal(trades, context)
@@ -238,22 +260,55 @@ def _run_prompts_inline():
 
 
 def journal_backlog():
-    """`python main.py --journal`: every unjournaled trade, snoozed or not."""
+    """`python main.py --journal`: every unjournaled trade, snoozed or not.
+
+    Also what clicking the notification banner runs — if a window is already
+    open it is brought to the front instead of opening a second one.
+    """
+    if _window_open():
+        log.info("Journal window already open — bringing it to the front")
+        _focus_window()
+        return
     trades, context = _find_unjournaled(ignore_snooze=True)
     if not trades:
         log.info("Journal is complete — nothing to fill in")
         return
     log.info("%d trade(s) in the journaling backlog", len(trades))
-    _journal(trades, context)
+    _journal_with_pid(trades, context)
 
 
-def _notify(title: str, message: str):
-    """Show a macOS notification banner."""
-    script = f'display notification "{message}" with title "{title}" sound name "Submarine"'
+_NOTIFIER_APP = Path.home() / "Applications" / "Trade Journal.app"  # sh assets/build_notifier.sh
+_NOTIFY_FILE = _LOGS / "notify.txt"                                # read (then deleted) by the app
+
+
+def _notify(title: str, subtitle: str, message: str, sound: str = "Glass"):
+    """Show a macOS notification banner.
+
+    Goes through the Trade Journal notifier app so the banner carries its icon;
+    falls back to plain osascript (Script Editor icon) if the app isn't built.
+    """
     try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
+        if _NOTIFIER_APP.exists():
+            _LOGS.mkdir(exist_ok=True)
+            _NOTIFY_FILE.write_text("\n".join([title, subtitle, message, sound]))
+            subprocess.run(["open", "-g", str(_NOTIFIER_APP)], capture_output=True, timeout=5)
+        else:
+            script = (f'display notification "{message}" with title "{title}" '
+                      f'subtitle "{subtitle}" sound name "{sound}"')
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
     except Exception:
         pass
+
+
+def _notify_backlog(count: int):
+    """The 'trades waiting' banner, with streak + level as the hook."""
+    stats = gamify.load_stats()
+    lvl = gamify.level_for(stats["xp"])
+    run = gamify.streak(stats)
+    hook = f"🔥 {run}-trade streak on the line" if run else "⚡ Start a streak"
+    _notify(f"📈 {count} trade{'s' if count != 1 else ''} to journal",
+            f"Lv {lvl['level']} {lvl['title']} · {stats['xp']} XP",
+            f"{hook} — losers pay double XP 💰")
 
 
 def prompt_new_trades():
@@ -271,7 +326,7 @@ def prompt_new_trades():
         return
 
     log.info("%d trade(s) need journaling — spawning prompt", len(trades))
-    _notify("Trade Journal", f"{len(trades)} trade(s) waiting — earn your XP")
+    _notify_backlog(len(trades))
     _LOGS.mkdir(exist_ok=True)
     _PENDING_FILE.write_text(json.dumps([trades, context], default=str))
     subprocess.Popen(

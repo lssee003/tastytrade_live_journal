@@ -10,7 +10,7 @@ narrow spacer columns, so KPI cards, charts and panels all line up.
   Rows 39+    Monthly P&L chart (2 slots) + Setup Edge table (3 slots)
 
 Hidden helper columns AA-AH hold chart source data. R-based numbers are live
-Excel formulas over Trade_Log!X so editing an Init SL updates the dashboard.
+Excel formulas over Trade_Log!W so editing an Init SL updates the dashboard.
 """
 
 from datetime import datetime
@@ -155,7 +155,7 @@ def _pnl_rules(size):
 def _kpi_cards(k, account, ratios, n):
     start = account["nlv"]
     ret = k["total_pnl"] / start if start else 0
-    x = _tl("X", n)
+    x = _tl("W", n)
 
     if k["trades"] == 0:
         pf_value = "—"
@@ -222,8 +222,8 @@ def _build_equity_chart(ws, points):
 
 
 def _build_r_distribution_chart(ws, n):
-    """Histogram of R multiples — live COUNTIFS over Trade_Log!X."""
-    x = _tl("X", n)
+    """Histogram of R multiples — live COUNTIFS over Trade_Log!W."""
+    x = _tl("W", n)
     rows = []
     for label, lo, hi, _ in _R_BINS:
         crit = []
@@ -360,7 +360,7 @@ def _risk_adjusted_panel(ws, ratios, dd):
 
 
 def _r_panel(ws, n):
-    x, v, b = _tl("X", n), _tl("V", n), _tl("B", n)
+    x, v, b = _tl("W", n), _tl("U", n), _tl("B", n)
     r_rules = _pnl_rules(10)
     _panel(ws, _SLOTS[2], "R-MULTIPLE", COLOR_GREEN, [
         ("Expectancy", f'=IFERROR(AVERAGE({x}),"—")', R_FORMAT, r_rules),
@@ -423,7 +423,7 @@ def _discipline_panel(ws, n, activity, streak_data, journal_stats):
         ("Max Entries in a Day", activity["max_per_day"], "0", busy_rule),
         ("Current Run", cur_text, "@"),
         ("Journal Level", level_text, "@"),
-        ("Journal Streak", f"{jstreak} day{'s' if jstreak != 1 else ''}" + (" 🔥" if jstreak >= 3 else ""), "@"),
+        ("Journal Streak", f"{jstreak} trade{'s' if jstreak != 1 else ''}" + (" 🔥" if jstreak >= 10 else ""), "@"),
         ("Total XP", stats.get("xp", 0), '#,##0" XP"'),
     ])
     bar_cell = f"{get_column_letter(_SLOTS[4] + 1)}{_PANEL_ROW + 1}"
@@ -435,7 +435,7 @@ def _discipline_panel(ws, n, activity, streak_data, journal_stats):
 # ─── Setup Edge ──────────────────────────────────────────────────────────────
 
 def _setup_edge_table(ws, n, strategies):
-    """Per-strategy scorecard, live formulas over Trade_Log columns J/N/T/R/X."""
+    """Per-strategy scorecard, live formulas over Trade_Log columns J/N/S/R/W."""
     cols = [_SLOTS[2], _SLOTS[2] + 1, _SLOTS[3], _SLOTS[3] + 1, _SLOTS[4], _SLOTS[4] + 1]
     headers = ["SETUP", "CLOSED", "WIN %", "NET P&L", "AVG R", "TOTAL R"]
     r0 = _BOTTOM_ROW
@@ -456,7 +456,7 @@ def _setup_edge_table(ws, n, strategies):
         cell.alignment = Alignment(horizontal="center", vertical="center")
         return r0 + 1
 
-    j, nn, t, rr, x = (_tl(c, n) for c in "JNTRX")
+    j, nn, t, rr, x = (_tl(c, n) for c in "JNSRW")
     for i, name in enumerate(strategies):
         r = r0 + 1 + i
         crit = '""' if name == "UNTAGGED" else f"{get_column_letter(cols[0])}{r}"

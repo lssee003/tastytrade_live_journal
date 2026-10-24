@@ -1,12 +1,14 @@
 """Journal gamification: XP per entry, levels, badges and a journaling streak.
 
+The streak counts trades, not days — you don't trade every day, so quiet days
+never break it. Every trade journaled extends it; skipping one resets it.
+
 State lives in logs/journal_stats.json. The scoring rewards the behaviours
 that keep a journal honest: setting a stop, writing an after-action review,
 and above all journaling losing trades (double XP).
 """
 
 import json
-from datetime import date as dt_date, timedelta
 from pathlib import Path
 
 _STATS_FILE = Path(__file__).resolve().parent.parent / "logs" / "journal_stats.json"
@@ -44,8 +46,8 @@ BADGES = {
     "HONEST_LOSS":  ("Honest Loss",   "Journaled a losing trade with an after-action review"),
     "IRON_WILL":    ("Iron Will",     "Journaled 10 losing trades"),
     "STOP_SNIPER":  ("Stop Sniper",   "Logged a stop on 10 trades"),
-    "ON_FIRE":      ("On Fire",       "5-day journaling streak"),
-    "UNBREAKABLE":  ("Unbreakable",   "20-day journaling streak"),
+    "ON_FIRE":      ("On Fire",       "Journaled 10 trades in a row"),
+    "UNBREAKABLE":  ("Unbreakable",   "Journaled 50 trades in a row"),
     "CENTURION":    ("Centurion",     "100 trades journaled"),
 }
 
@@ -93,12 +95,16 @@ def level_for(xp: int) -> dict:
 
 def load_stats() -> dict:
     stats = {"xp": 0, "entries": 0, "losses_journaled": 0, "stops_logged": 0,
-             "full_cards": 0, "days": [], "badges": []}
+             "full_cards": 0, "streak": None, "best_streak": 0, "badges": []}
     if _STATS_FILE.exists():
         try:
             stats.update(json.loads(_STATS_FILE.read_text()))
         except Exception:
             pass
+    if stats["streak"] is None:  # pre-trade-streak stats file: no skip history, start from entries
+        stats["streak"] = stats["entries"]
+        stats["best_streak"] = max(stats["best_streak"], stats["streak"])
+    stats.pop("days", None)
     return stats
 
 
@@ -107,34 +113,16 @@ def _save_stats(stats: dict):
     _STATS_FILE.write_text(json.dumps(stats, indent=2))
 
 
-def streak(stats: dict, today: dt_date | None = None) -> int:
-    """Consecutive weekdays (ending today or the previous weekday) with a clean session.
-
-    Weekends never break the streak.
-    """
-    days = {dt_date.fromisoformat(d) for d in stats.get("days", [])}
-    day = today or dt_date.today()
-    if day not in days:
-        day = _prev_weekday(day)
-    count = 0
-    while day in days:
-        count += 1
-        day = _prev_weekday(day)
-    return count
-
-
-def _prev_weekday(day: dt_date) -> dt_date:
-    day -= timedelta(days=1)
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day
+def streak(stats: dict) -> int:
+    """Trades journaled in a row since the last skip."""
+    return stats.get("streak") or 0
 
 
 def record_session(cards: list[dict], skipped: int) -> dict:
     """Persist a finished prompt session and return a summary for the UI.
 
     cards: [{"xp", "full", "is_loss", "has_sl", "has_aar"}] for each saved trade.
-    A day only counts toward the streak when nothing was skipped.
+    Saved trades extend the streak; any skip (or closing with trades left) resets it.
     """
     stats = load_stats()
     before = level_for(stats["xp"])
@@ -146,9 +134,8 @@ def record_session(cards: list[dict], skipped: int) -> dict:
     stats["stops_logged"] += sum(c["has_sl"] for c in cards)
     stats["losses_journaled"] += sum(c["is_loss"] for c in cards)
 
-    today = dt_date.today().isoformat()
-    if cards and not skipped and today not in stats["days"]:
-        stats["days"].append(today)
+    stats["streak"] = 0 if skipped else stats["streak"] + len(cards)
+    stats["best_streak"] = max(stats["best_streak"], stats["streak"])
 
     current_streak = streak(stats)
     earned = {
@@ -157,8 +144,8 @@ def record_session(cards: list[dict], skipped: int) -> dict:
         "HONEST_LOSS": any(c["is_loss"] and c["has_aar"] for c in cards),
         "IRON_WILL": stats["losses_journaled"] >= 10,
         "STOP_SNIPER": stats["stops_logged"] >= 10,
-        "ON_FIRE": current_streak >= 5,
-        "UNBREAKABLE": current_streak >= 20,
+        "ON_FIRE": current_streak >= 10,
+        "UNBREAKABLE": current_streak >= 50,
         "CENTURION": stats["entries"] >= 100,
     }
     new_badges = [b for b, ok in earned.items() if ok and b not in stats["badges"]]

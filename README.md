@@ -6,7 +6,7 @@ A Python app that connects to your tastytrade account, fetches your trades and p
 
 The generated Excel file has 4 sheets:
 
-- **Trade_Log** — All your trades (open + closed) with formulas for Realized P&L, Cumulative P&L, Win/Loss, % Return, and **R Multiple**. Editable columns for SL, Strategy, Rationale, Star rating, Notes, AAR and **Init SL** (the first stop seen for a trade — frozen so trailing a stop never shrinks 1R after the fact).
+- **Trade_Log** — All your trades (open + closed) with formulas for Realized P&L, Win/Loss, % Return, and **R Multiple**. Editable columns for SL, Strategy, Rationale, Star rating, Notes, AAR and **Init SL** (the first stop seen for a trade — frozen so trailing a stop never shrinks 1R after the fact).
 - **Positions** — Open positions with live prices, unrealized/realized P&L, stop loss and $ at risk.
 - **Dashboard** — KPI cards (Net P&L, Win Rate, Avg R, Profit Factor, Sharpe), equity curve, R-multiple distribution, monthly P&L, and panels for account, risk-adjusted ratios (Sharpe, Sortino, Calmar, volatility, drawdown), R-multiples, trade stats, discipline (journal completion, stops, overtrading, XP level) and per-setup edge.
 - **Risk_Calc** — Position sizer: shares by risk and by max-size cap, an order ticket, R ladder, risk tiers and portfolio heat. Gold cells are the only editable cells (Tab jumps between them) and their values survive refreshes.
@@ -108,7 +108,7 @@ Runs a full refresh every 15 minutes during market hours (Mon-Fri 9:30-16:00 ET)
 
 ### Journal your trades
 
-After every refresh, trades missing a Strategy or Rationale pop up in a journaling window, one card per trade. Each field earns XP (losing trades earn double), cards are graded D→S, and clean sessions build a daily streak, levels and badges (stored in `logs/journal_stats.json`). Skipping snoozes a trade until tomorrow — it comes back.
+After every refresh, trades missing a Strategy or Rationale pop up in a journaling window, one card per trade. Each field earns XP (losing trades earn double), cards are graded D→S, and every trade journaled without skipping extends a streak (quiet days never break it), alongside levels and badges (stored in `logs/journal_stats.json`). Skipping snoozes a trade until tomorrow — it comes back.
 
 ```bash
 python main.py --journal
