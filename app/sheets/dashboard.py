@@ -23,6 +23,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app import metrics
+from app.models import Trade
 from app.sheets.trade_log import R_FORMAT, STRATEGIES
 from app.theme import (
     BG_HEADER, BORDER_COLOR, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN, COLOR_ORANGE,
@@ -375,24 +376,24 @@ def _r_panel(ws, n):
     ])
 
 
-def _trade_stats_panel(ws, journal_data, n, streak_data):
-    closed = metrics.closed_trades(journal_data)
-    wins = [r for r in closed if r[14] > 0]
-    losses = [r for r in closed if r[14] < 0]
+def _trade_stats_panel(ws, trades, n, streak_data):
+    closed = metrics.closed_trades(trades)
+    wins = [t for t in closed if t.pnl > 0]
+    losses = [t for t in closed if t.pnl < 0]
 
     def avg(vals):
         return sum(vals) / len(vals) if vals else 0.0
 
     def hold(rows):
-        return avg([(r[12] - r[0]).days for r in rows])
+        return avg([(t.close_date - t.entry_date).days for t in rows])
 
     _panel(ws, _SLOTS[3], "TRADE STATS", COLOR_ORANGE, [
         ("Closed / Open", f'=COUNTIF({_tl("N", n)},"<>")&" / "&COUNTIFS({_tl("B", n)},"<>",{_tl("N", n)},"")',
          "@"),
-        ("Avg Win", avg([r[14] for r in wins]), _SIGNED_MONEY, _pnl_rules(10)),
-        ("Avg Loss", avg([r[14] for r in losses]), _SIGNED_MONEY, _pnl_rules(10)),
-        ("Largest Win", max((r[14] for r in wins), default=0), _SIGNED_MONEY, _pnl_rules(10)),
-        ("Largest Loss", min((r[14] for r in losses), default=0), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Avg Win", avg([t.pnl for t in wins]), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Avg Loss", avg([t.pnl for t in losses]), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Largest Win", max((t.pnl for t in wins), default=0), _SIGNED_MONEY, _pnl_rules(10)),
+        ("Largest Loss", min((t.pnl for t in losses), default=0), _SIGNED_MONEY, _pnl_rules(10)),
         ("Avg Hold — Wins", hold(wins), '0.0" d"'),
         ("Avg Hold — Losses", hold(losses), '0.0" d"'),
         ("Max Win / Loss Run", f"{streak_data['max_win']}W / {streak_data['max_loss']}L", "@"),
@@ -540,18 +541,18 @@ def _apply_layout(ws):
 
 # ─── Public Entry Point ─────────────────────────────────────────────────────
 
-def build_dashboard_sheet(wb, journal_data: list[list], account_data: dict, n: int,
+def build_dashboard_sheet(wb, trades: list[Trade], account_data: dict, n: int,
                           journal_stats: dict | None = None):
     """Build the Dashboard sheet. n = last Trade_Log data row."""
     ws = wb.create_sheet("Dashboard")
     start_date = account_data.get("start_date")
 
-    k = metrics.kpis(journal_data)
-    points = metrics.equity_curve(journal_data)
+    k = metrics.kpis(trades)
+    points = metrics.equity_curve(trades)
     dd = metrics.drawdown(points, account_data["nlv"])
-    ratios = metrics.risk_adjusted(journal_data, account_data["nlv"], start_date)
-    activity = metrics.activity(journal_data, start_date)
-    streak_data = metrics.streaks(journal_data)
+    ratios = metrics.risk_adjusted(trades, account_data["nlv"], start_date)
+    activity = metrics.activity(trades, start_date)
+    streak_data = metrics.streaks(trades)
 
     _write_title(ws, activity, start_date)
     _write_kpi_cards(ws, _kpi_cards(k, account_data, ratios, n))
@@ -564,11 +565,11 @@ def build_dashboard_sheet(wb, journal_data: list[list], account_data: dict, n: i
     _account_panel(ws, account_data)
     _risk_adjusted_panel(ws, ratios, dd)
     _r_panel(ws, n)
-    _trade_stats_panel(ws, journal_data, n, streak_data)
+    _trade_stats_panel(ws, trades, n, streak_data)
     _discipline_panel(ws, n, activity, streak_data, journal_stats)
 
     _write_section(ws, _BOTTOM_ROW - 1, "MONTHLY  ·  SETUP EDGE")
     last_row = _setup_edge_table(ws, n, _strategies_in_log(wb, n))
-    _build_monthly_chart(ws, metrics.monthly_pnl(journal_data), max(last_row, _BOTTOM_ROW + 12))
+    _build_monthly_chart(ws, metrics.monthly_pnl(trades), max(last_row, _BOTTOM_ROW + 12))
 
     _apply_layout(ws)

@@ -14,21 +14,16 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from datetime import date as dt_date, timedelta
 from pathlib import Path
 
-import openpyxl
-
-from app import gamify
-from app.settings import LIVE_JOURNAL_FILE
+from app import gamify, store
+from app.settings import DATA_DIR, LOG_DIR, ROOT
 
 log = logging.getLogger("journal")
 
-_LOGS = Path(__file__).resolve().parent.parent / "logs"
-_SNOOZE_FILE = _LOGS / "prompted.json"          # {"snoozed": {trade_key: "YYYY-MM-DD"}}
-_PENDING_FILE = _LOGS / "pending_prompts.json"  # trades handed to the detached window
-_PID_FILE = _LOGS / "prompt.pid"                # present while a window is open
+_SNOOZE_FILE = DATA_DIR / "snoozes.json"   # {trade_key: "YYYY-MM-DD" it's hidden until}
+_PID_FILE = LOG_DIR / "prompt.pid"         # present while a window is open
 
 # Fixed chip order in the journaling window; custom typed tags are appended after.
 _DEFAULT_TAGS = ["ABOVE ALL MA", "ABOVE MAJOR MA", "VOL SURGE", "INSIDE DAY", "VCP",
@@ -41,8 +36,7 @@ _MAX_CUSTOM_TAGS = 6
 
 def _load_snoozes() -> dict[str, str]:
     try:
-        data = json.loads(_SNOOZE_FILE.read_text())
-        return data.get("snoozed", {}) if isinstance(data, dict) else {}
+        return json.loads(_SNOOZE_FILE.read_text())
     except Exception:
         return {}
 
@@ -50,11 +44,12 @@ def _load_snoozes() -> dict[str, str]:
 def _snooze(keys: list[str]):
     if not keys:
         return
-    snoozed = _load_snoozes()
+    today = dt_date.today().isoformat()
+    snoozed = {k: until for k, until in _load_snoozes().items() if until > today}
     until = (dt_date.today() + timedelta(days=1)).isoformat()
     snoozed.update({k: until for k in keys})
-    _LOGS.mkdir(exist_ok=True)
-    _SNOOZE_FILE.write_text(json.dumps({"snoozed": snoozed}, indent=1))
+    DATA_DIR.mkdir(exist_ok=True)
+    _SNOOZE_FILE.write_text(json.dumps(snoozed, indent=1))
 
 
 def _window_open() -> bool:
@@ -73,123 +68,73 @@ def _focus_window():
         pass
 
 
-# ─── Reading the workbook ────────────────────────────────────────────────────
-
-def _trade_key(row) -> str:
-    """Unique key for a trade row: date|ticker|option."""
-    return f"{row[0]}|{row[1]}|{row[4]}"
-
+# ─── The queue ───────────────────────────────────────────────────────────────
 
 def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
-    """Trade_Log rows missing Strategy or Rationale, plus context for the form."""
-    if not LIVE_JOURNAL_FILE.exists():
-        return [], {}
-    from app.journal import _strip_pills, header_index
+    """Cards for trades missing a Strategy or Rationale, plus context for the form.
 
-    wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
-    if "Trade_Log" not in wb.sheetnames:
-        wb.close()
+    Trades come from the last refresh's snapshot, entries from the journal store.
+    """
+    snap = store.load_snapshot()
+    if snap is None:
         return [], {}
-
+    entries = store.load_entries()
     today = dt_date.today().isoformat()
     snoozed = {} if ignore_snooze else _load_snoozes()
-    trades, tag_counts = [], {}
 
-    ws = wb["Trade_Log"]
-    win_loss, init_sl = header_index(ws, "Win/Loss"), header_index(ws, "Init SL")
-    width = max(win_loss, init_sl) + 1
-    for row in ws.iter_rows(min_row=2, max_col=width, values_only=True):
-        row = list(row) + [None] * (width - len(row))
-        if row[1] is None:
+    cards, seen = [], set()
+    for t in snap.trades:
+        e = entries.get(t.key, {})
+        # Partial closes of one entry share a key, and so share one card
+        if t.key in seen or (e.get("strategy") and e.get("rationale")):
             continue
-        rationale = _strip_pills(row[10])
-        for tag in (rationale or "").split(","):
-            if tag.strip():
-                tag_counts[tag.strip().upper()] = tag_counts.get(tag.strip().upper(), 0) + 1
-
-        key = _trade_key(row)
-        if row[9] and rationale:
+        seen.add(t.key)
+        if snoozed.get(t.key, "") > today:
             continue
-        if snoozed.get(key, "") > today:
-            continue
-        date_val = row[0].strftime("%d %b %Y") if hasattr(row[0], "strftime") else str(row[0] or "")
-        settled = row[win_loss] in ("Exercised", "Assigned")
-        trades.append({
-            "key": key,
-            "date": date_val,
-            "ticker": str(row[1]),
-            "entry": row[2] or 0.0,
-            "qty": row[3] or 0,
-            "option": row[4],
-            "is_open": row[13] is None,
-            "pnl": None if settled else row[15],
-            "sl": row[init_sl] if row[init_sl] is not None else row[7],
-            "strategy": row[9],
-            "rationale": rationale,
-            "stars": row[11],
-            "notes": row[12],
-            "aar": row[16],
+        cards.append({
+            "key": t.key,
+            "date": t.entry_date.strftime("%d %b %Y"),
+            "ticker": t.ticker,
+            "entry": t.entry_price or 0.0,
+            "qty": t.qty or 0,
+            "option": t.option,
+            "is_open": t.is_open,
+            "pnl": None if t.settlement else t.pnl,
+            "sl": e["init_sl"] if e.get("init_sl") is not None else e.get("sl"),
+            "strategy": e.get("strategy"),
+            "rationale": e.get("rationale"),
+            "stars": e.get("stars"),
+            "notes": e.get("notes"),
+            "aar": e.get("aar"),
         })
 
-    nlv = None
-    if "Risk_Calc" in wb.sheetnames:
-        nlv = wb["Risk_Calc"]["C6"].value
-    wb.close()
-
+    tag_counts: dict[str, int] = {}
+    for e in entries.values():
+        for tag in (e.get("rationale") or "").split(","):
+            if tag.strip():
+                tag_counts[tag.strip().upper()] = tag_counts.get(tag.strip().upper(), 0) + 1
     custom = sorted((t for t in tag_counts if t not in _DEFAULT_TAGS), key=lambda t: -tag_counts[t])
     tags = _DEFAULT_TAGS + custom[:_MAX_CUSTOM_TAGS]
-    return trades, {"nlv": nlv if isinstance(nlv, (int, float)) else None, "tags": tags}
+    return cards, {"nlv": snap.account.get("current_nlv"), "tags": tags}
 
 
-# ─── Writing entries back ────────────────────────────────────────────────────
+# ─── Saving ──────────────────────────────────────────────────────────────────
 
-def _write_entries(entries: list[tuple[str, dict]]):
-    """Write saved cards into Trade_Log, locating rows by trade key (not row
-    number — a refresh may have inserted rows while the window was open)."""
-    if not entries:
+def _save_cards(cards: list[tuple[str, dict]]):
+    """Store saved cards, then rebuild the workbook from the last snapshot so
+    they show up in Excel straight away."""
+    if not cards:
         return
-    from app.platform import save_excel_workbook, close_excel_workbook, reopen_in_excel
-    from app.sheets.trade_log import _to_pills
+    with store.locked():
+        entries = store.load_entries()
+        store.apply_cards(entries, cards)
+        store.save_entries(entries)
+    log.info("Saved %d journal entr%s", len(cards), "y" if len(cards) == 1 else "ies")
 
-    save_excel_workbook(LIVE_JOURNAL_FILE)
-    close_excel_workbook(LIVE_JOURNAL_FILE)
-    time.sleep(2)
-
-    wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE))
-    from app.journal import header_index
-
-    ws = wb["Trade_Log"]
-    init_sl_col = header_index(ws, "Init SL") + 1
-    rows = {}
-    for r in range(2, ws.max_row + 1):
-        vals = [ws.cell(row=r, column=c).value for c in (1, 2, 3, 4, 5)]
-        rows[_trade_key(vals)] = r
-
-    for key, data in entries:
-        r = rows.get(key)
-        if r is None:
-            log.warning("Trade %s no longer in Trade_Log — entry not saved", key)
-            continue
-        if data.get("sl") is not None:
-            ws.cell(row=r, column=init_sl_col, value=data["sl"])  # Init SL
-            if data["is_open"]:
-                ws.cell(row=r, column=8, value=data["sl"])      # H SL
-        for field, col in (("strategy", 10), ("rationale", 11), ("stars", 12),
-                           ("notes", 13), ("aar", 17)):
-            val = data.get(field)
-            if val:
-                ws.cell(row=r, column=col, value=_to_pills(val) if field == "rationale" else val)
-
-    tmp_path = LIVE_JOURNAL_FILE.with_suffix(".tmp")
-    try:
-        wb.save(str(tmp_path))
-        os.replace(tmp_path, LIVE_JOURNAL_FILE)
-        log.info("Saved %d journal entr%s", len(entries), "y" if len(entries) == 1 else "ies")
-    except PermissionError:
-        log.error("File locked — could not save journal entries")
-        tmp_path.unlink(missing_ok=True)
-    wb.close()
-    reopen_in_excel(LIVE_JOURNAL_FILE)
+    from app.excel import create_live_journal
+    snap = store.load_snapshot()
+    if snap:
+        create_live_journal(snap)
 
 
 def detect_stop(ticker: str) -> float | None:
@@ -232,26 +177,21 @@ def _run_form(trades: list[dict], context: dict) -> tuple[list, list, dict | Non
 def _journal(trades: list[dict], context: dict):
     saved, skipped, _ = _run_form(trades, context)
     _snooze(skipped)
-    _write_entries(saved)
     for key, data in saved:
         log.info("Journaled %s", key)
+    _save_cards(saved)
 
 
-def _run_prompts_inline():
+def _run_queue():
     """Entry point of the detached window process (python -m app.prompt)."""
-    if not _PENDING_FILE.exists():
-        return
-    try:
-        trades, context = json.loads(_PENDING_FILE.read_text())
-    except Exception:
-        return
-    _PENDING_FILE.unlink(missing_ok=True)
-    _journal_with_pid(trades, context)
+    trades, context = _find_unjournaled()
+    if trades:
+        _journal_with_pid(trades, context)
 
 
 def _journal_with_pid(trades: list[dict], context: dict):
     """Run the window, advertising its PID so others can find and focus it."""
-    _LOGS.mkdir(exist_ok=True)
+    LOG_DIR.mkdir(exist_ok=True)
     _PID_FILE.write_text(str(os.getpid()))
     try:
         _journal(trades, context)
@@ -271,14 +211,17 @@ def journal_backlog():
         return
     trades, context = _find_unjournaled(ignore_snooze=True)
     if not trades:
-        log.info("Journal is complete — nothing to fill in")
+        if store.load_snapshot() is None:
+            log.info("No trades yet — run `python main.py` to fetch them first")
+        else:
+            log.info("Journal is complete — nothing to fill in")
         return
     log.info("%d trade(s) in the journaling backlog", len(trades))
     _journal_with_pid(trades, context)
 
 
 _NOTIFIER_APP = Path.home() / "Applications" / "Trade Journal.app"  # sh assets/build_notifier.sh
-_NOTIFY_FILE = _LOGS / "notify.txt"                                # read (then deleted) by the app
+_NOTIFY_FILE = LOG_DIR / "notify.txt"                              # read (then deleted) by the app
 
 
 def _notify(title: str, subtitle: str, message: str, sound: str = "Glass"):
@@ -289,7 +232,7 @@ def _notify(title: str, subtitle: str, message: str, sound: str = "Glass"):
     """
     try:
         if _NOTIFIER_APP.exists():
-            _LOGS.mkdir(exist_ok=True)
+            LOG_DIR.mkdir(exist_ok=True)
             _NOTIFY_FILE.write_text("\n".join([title, subtitle, message, sound]))
             subprocess.run(["open", "-g", str(_NOTIFIER_APP)], capture_output=True, timeout=5)
         else:
@@ -327,11 +270,9 @@ def prompt_new_trades():
 
     log.info("%d trade(s) need journaling — spawning prompt", len(trades))
     _notify_backlog(len(trades))
-    _LOGS.mkdir(exist_ok=True)
-    _PENDING_FILE.write_text(json.dumps([trades, context], default=str))
     subprocess.Popen(
         [sys.executable, "-m", "app.prompt"],
-        cwd=str(Path(__file__).resolve().parent.parent),
+        cwd=str(ROOT),
         start_new_session=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -340,5 +281,6 @@ def prompt_new_trades():
 
 # ── Allow running as a standalone module: python -m app.prompt ────────────
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
-    _run_prompts_inline()
+    from app.settings import setup_logging
+    setup_logging()
+    _run_queue()

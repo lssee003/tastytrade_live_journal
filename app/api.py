@@ -8,7 +8,7 @@ log = logging.getLogger("journal")
 
 
 async def fetch_portfolio_data(session, account_number: str, start_date: str | None = None) -> dict:
-    """Fetch positions, balances, trade history, and live stop orders from the tastytrade API.
+    """Fetch balances, trade history, and live stop orders from the tastytrade API.
 
     If start_date is given (YYYY-MM-DD), attempts to fetch the BOD balance
     snapshot for that date to use as starting capital.
@@ -18,7 +18,6 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
 
     account = await Account.get(session, account_number=account_number)
     balances = await account.get_balances(session)
-    positions = await account.get_positions(session, include_marks=True)
     sd = dt_date.fromisoformat(start_date) if start_date else None
     history = await account.get_history(session, per_page=250, page_offset=None,
                                         start_date=sd)
@@ -30,9 +29,8 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
     stop_orders = await fetch_stop_orders(session, account)
 
     starting_nlv = float(balances.net_liquidating_value)
-    if start_date:
+    if sd:
         try:
-            sd = dt_date.fromisoformat(start_date)
             snaps = await account.get_balance_snapshots(
                 session, snapshot_date=sd, time_of_day="BOD",
             )
@@ -45,7 +43,6 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
         "nlv": starting_nlv,
         "current_nlv": float(balances.net_liquidating_value),
         "cash": float(balances.cash_balance),
-        "positions": positions,
         "trades": trades,
         "stop_orders": stop_orders,
     }

@@ -1,12 +1,11 @@
-"""Pure performance computations over journal_data rows (no Excel, no I/O).
-
-Row indices follow build_journal_from_api: 0=Date, 12=Closing Date, 14=Closing P&L.
-"""
+"""Pure performance computations over Trades (no Excel, no I/O)."""
 
 import logging
 import math
 from collections import Counter, defaultdict
 from datetime import date as dt_date, datetime, timedelta
+
+from app.models import Trade
 
 log = logging.getLogger("journal")
 
@@ -14,20 +13,20 @@ TRADING_DAYS = 252
 MIN_DAYS_FOR_RATIOS = 10   # Sharpe/Sortino are noise below this many trading days
 
 
-def closed_trades(journal_data) -> list[list]:
-    return [r for r in journal_data[1:] if r[12] is not None and r[14] is not None]
+def closed_trades(trades: list[Trade]) -> list[Trade]:
+    return [t for t in trades if t.is_closed]
 
 
-def kpis(journal_data) -> dict:
+def kpis(trades: list[Trade]) -> dict:
     """Headline numbers: P&L, win/loss counts, win rate, profit factor, payoff."""
-    closed = closed_trades(journal_data)
-    wins = [r[14] for r in closed if r[14] > 0]
-    losses = [r[14] for r in closed if r[14] < 0]
+    closed = closed_trades(trades)
+    wins = [t.pnl for t in closed if t.pnl > 0]
+    losses = [t.pnl for t in closed if t.pnl < 0]
     gross_win, gross_loss = sum(wins), abs(sum(losses))
     avg_win = gross_win / len(wins) if wins else 0.0
     avg_loss = gross_loss / len(losses) if losses else 0.0
     return {
-        "total_pnl": round(sum(r[14] for r in closed), 2),
+        "total_pnl": round(sum(t.pnl for t in closed), 2),
         "trades": len(closed),
         "wins": len(wins),
         "losses": len(losses),
@@ -38,12 +37,12 @@ def kpis(journal_data) -> dict:
     }
 
 
-def streaks(journal_data) -> dict:
+def streaks(trades: list[Trade]) -> dict:
     """Current / max win and loss streaks, scanned by closing date."""
-    closed = sorted(closed_trades(journal_data), key=lambda r: r[12])
+    closed = sorted(closed_trades(trades), key=lambda t: t.close_date)
     max_win = max_loss = current = 0
-    for r in closed:
-        pnl = r[14]
+    for t in closed:
+        pnl = t.pnl
         if pnl > 0:
             current = current + 1 if current > 0 else 1
         elif pnl < 0:
@@ -55,11 +54,11 @@ def streaks(journal_data) -> dict:
     return {"current": current, "max_win": max_win, "max_loss": abs(max_loss)}
 
 
-def equity_curve(journal_data) -> list[tuple[str, float]]:
+def equity_curve(trades: list[Trade]) -> list[tuple[str, float]]:
     """(date_label, cumulative realized P&L) with a $0 baseline the day before."""
-    daily = daily_pnl(journal_data)
+    daily = daily_pnl(trades)
     if not daily:
-        log.warning("No closed trades — equity chart will be empty")
+        log.info("No closed trades — equity chart will be empty")
         return []
     dates = sorted(daily)
     points = [((dates[0] - timedelta(days=1)).strftime("%d %b"), 0.0)]
@@ -84,29 +83,29 @@ def drawdown(equity_points, starting_capital: float) -> dict:
     return {"max": round(max_dd, 2), "max_pct": max_dd_pct, "current": round(current, 2)}
 
 
-def monthly_pnl(journal_data) -> list[tuple[str, float]]:
+def monthly_pnl(trades: list[Trade]) -> list[tuple[str, float]]:
     monthly = defaultdict(float)
-    for r in closed_trades(journal_data):
-        monthly[(r[12].year, r[12].month)] += r[14]
+    for t in closed_trades(trades):
+        monthly[(t.close_date.year, t.close_date.month)] += t.pnl
     return [(datetime(y, m, 1).strftime("%b %y"), round(v, 2))
             for (y, m), v in sorted(monthly.items())]
 
 
-def daily_pnl(journal_data) -> dict[dt_date, float]:
+def daily_pnl(trades: list[Trade]) -> dict[dt_date, float]:
     daily = defaultdict(float)
-    for r in closed_trades(journal_data):
-        daily[r[12].date()] += r[14]
+    for t in closed_trades(trades):
+        daily[t.close_date.date()] += t.pnl
     return dict(daily)
 
 
-def risk_adjusted(journal_data, starting_capital: float, start_date: str | None) -> dict:
+def risk_adjusted(trades: list[Trade], starting_capital: float, start_date: str | None) -> dict:
     """Sharpe, Sortino, volatility and annualized return from daily realized returns.
 
     Every weekday from the journal start to today counts as a period, so flat
     days dilute the mean like they do in real life. Returns None ratios until
     MIN_DAYS_FOR_RATIOS trading days have elapsed.
     """
-    daily = daily_pnl(journal_data)
+    daily = daily_pnl(trades)
     first = dt_date.fromisoformat(start_date) if start_date else min(daily, default=None)
     result = {"sharpe": None, "sortino": None, "volatility": None,
               "days": 0, "ann_return": None}
@@ -132,9 +131,9 @@ def risk_adjusted(journal_data, starting_capital: float, start_date: str | None)
     return result
 
 
-def activity(journal_data, start_date: str | None) -> dict:
+def activity(trades: list[Trade], start_date: str | None) -> dict:
     """Overtrading signals: entries per active day and the busiest day."""
-    entries = Counter(r[0].date() for r in journal_data[1:] if r[0] is not None)
+    entries = Counter(t.entry_date.date() for t in trades)
     first = dt_date.fromisoformat(start_date) if start_date else min(entries, default=dt_date.today())
     return {
         "day_number": (dt_date.today() - first).days + 1,

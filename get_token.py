@@ -10,12 +10,11 @@ import secrets
 import sys
 import webbrowser
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from pathlib import Path
 from urllib.parse import urlencode, urlparse, parse_qs
 
 import requests
 
-CONFIG_FILE = Path("config/config.json")
+from app.settings import CONFIG_FILE
 
 AUTH_URL = "https://my.tastytrade.com/auth.html"
 TOKEN_URL = "https://api.tastyworks.com/oauth/token"

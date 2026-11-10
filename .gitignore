@@ -3,6 +3,9 @@ config/config.json
 tokens.json
 .env
 
+# Personal data: journal entries, trade snapshot, XP stats
+data/
+
 # Excel output
 *.xlsx
 
@@ -16,6 +19,7 @@ __pycache__/
 .idea/
 .vscode/
 *.swp
+.claude/settings.local.json
 
 # Logs
 logs/

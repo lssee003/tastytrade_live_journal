@@ -3,15 +3,16 @@
 The streak counts trades, not days — you don't trade every day, so quiet days
 never break it. Every trade journaled extends it; skipping one resets it.
 
-State lives in logs/journal_stats.json. The scoring rewards the behaviours
+State lives in data/journal_stats.json. The scoring rewards the behaviours
 that keep a journal honest: setting a stop, writing an after-action review,
 and above all journaling losing trades (double XP).
 """
 
 import json
-from pathlib import Path
 
-_STATS_FILE = Path(__file__).resolve().parent.parent / "logs" / "journal_stats.json"
+from app.settings import DATA_DIR
+
+_STATS_FILE = DATA_DIR / "journal_stats.json"
 
 # field → base XP. "aar" only applies to closed trades.
 FIELD_XP = {
@@ -95,16 +96,12 @@ def level_for(xp: int) -> dict:
 
 def load_stats() -> dict:
     stats = {"xp": 0, "entries": 0, "losses_journaled": 0, "stops_logged": 0,
-             "full_cards": 0, "streak": None, "best_streak": 0, "badges": []}
+             "full_cards": 0, "streak": 0, "best_streak": 0, "badges": []}
     if _STATS_FILE.exists():
         try:
             stats.update(json.loads(_STATS_FILE.read_text()))
         except Exception:
             pass
-    if stats["streak"] is None:  # pre-trade-streak stats file: no skip history, start from entries
-        stats["streak"] = stats["entries"]
-        stats["best_streak"] = max(stats["best_streak"], stats["streak"])
-    stats.pop("days", None)
     return stats
 
 

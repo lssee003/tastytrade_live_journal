@@ -1,6 +1,6 @@
 # Tastytrade Live Trade Journal
 
-A Python app that connects to your tastytrade account, fetches your trades and positions via the API, pulls live market data from yfinance, and generates a fully-formatted Excel workbook (`live_journal.xlsx`) with Bloomberg Terminal dark styling.
+A Python app that connects to your tastytrade account, fetches your trades and positions via the API, pulls live market data from yfinance, and generates a fully-formatted Excel workbook with Bloomberg Terminal dark styling. Everything you journal is kept in `data/journal.json`, so the workbook can be regenerated at any time without losing a note.
 
 ## What You Get
 
@@ -9,7 +9,7 @@ The generated Excel file has 4 sheets:
 - **Trade_Log** — All your trades (open + closed) with formulas for Realized P&L, Win/Loss, % Return, and **R Multiple**. Editable columns for SL, Strategy, Rationale, Star rating, Notes, AAR and **Init SL** (the first stop seen for a trade — frozen so trailing a stop never shrinks 1R after the fact).
 - **Positions** — Open positions with live prices, unrealized/realized P&L, stop loss and $ at risk.
 - **Dashboard** — KPI cards (Net P&L, Win Rate, Avg R, Profit Factor, Sharpe), equity curve, R-multiple distribution, monthly P&L, and panels for account, risk-adjusted ratios (Sharpe, Sortino, Calmar, volatility, drawdown), R-multiples, trade stats, discipline (journal completion, stops, overtrading, XP level) and per-setup edge.
-- **Risk_Calc** — Position sizer: shares by risk and by max-size cap, an order ticket, R ladder, risk tiers and portfolio heat. Gold cells are the only editable cells (Tab jumps between them) and their values survive refreshes.
+- **Risk_Calc** — Position sizer: shares by risk, an order ticket, reward/risk, R ladder, three-stop exit plan and portfolio heat. Gold cells are the only editable cells (Tab jumps between them) and their values survive refreshes.
 
 ## Prerequisites
 
@@ -44,7 +44,8 @@ Create `config/config.json` with your tastytrade API credentials:
   "client_secret": "YOUR_CLIENT_SECRET",
   "refresh_token": "",
   "account_number": "YOUR_ACCOUNT_NUMBER",
-  "start_date": "2025-01-01"
+  "start_date": "2025-01-01",
+  "journal_file": "~/Library/CloudStorage/OneDrive-Personal/live_journal.xlsx"
 }
 ```
 
@@ -55,6 +56,7 @@ Create `config/config.json` with your tastytrade API credentials:
 | `refresh_token` | Generated in step 3 below |
 | `account_number` | Your tastytrade account number (e.g. `5WX00000`) |
 | `start_date` | Only include trades from this date forward (optional, omit to include all) |
+| `journal_file` | Where to write the workbook (optional, defaults to `live_journal.xlsx` in the project root) |
 
 > **This file contains secrets.** It is already in `.gitignore` and will never be committed.
 
@@ -78,7 +80,7 @@ This will:
 python main.py
 ```
 
-This fetches your trades from the API, pulls market data from yfinance, and creates `live_journal.xlsx` in the project root. Open it in Excel.
+This fetches your trades from the API, pulls market data from yfinance, and writes the workbook to `journal_file`. Open it in Excel.
 
 ## Usage
 
@@ -88,7 +90,7 @@ This fetches your trades from the API, pulls market data from yfinance, and crea
 python main.py
 ```
 
-Every run pulls the latest trades and positions from tastytrade, fetches current market data, and regenerates `live_journal.xlsx`.
+Every run pulls the latest trades from tastytrade, fetches prices for open positions, saves a snapshot to `data/snapshot.json`, and regenerates the workbook.
 
 ### Full rebuild
 
@@ -96,19 +98,22 @@ Every run pulls the latest trades and positions from tastytrade, fetches current
 python main.py --rebuild
 ```
 
-Deletes the existing file first, then regenerates from scratch. Use this if anything looks off.
+Deletes the existing workbook first, then regenerates it from scratch. Journal entries live in `data/`, so nothing is lost. Use this if anything looks off.
 
-### Auto-refresh market data
+### Auto-refresh with launchd (macOS)
+
+`com.tastytrade.journal-refresh.plist` runs a refresh every 15 minutes across US market hours (times are in SGT). Edit the paths in it, then:
 
 ```bash
-python main.py --schedule
+cp com.tastytrade.journal-refresh.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tastytrade.journal-refresh.plist
 ```
 
-Runs a full refresh every 15 minutes during market hours (Mon-Fri 9:30-16:00 ET).
+After changing the plist, `launchctl bootout gui/$(id -u)/com.tastytrade.journal-refresh` first, then bootstrap again.
 
 ### Journal your trades
 
-After every refresh, trades missing a Strategy or Rationale pop up in a journaling window, one card per trade. Each field earns XP (losing trades earn double), cards are graded D→S, and every trade journaled without skipping extends a streak (quiet days never break it), alongside levels and badges (stored in `logs/journal_stats.json`). Skipping snoozes a trade until tomorrow — it comes back.
+After every refresh, trades missing a Strategy or Rationale pop up in a journaling window, one card per trade. Each field earns XP (losing trades earn double), cards are graded D→S, and every trade journaled without skipping extends a streak (quiet days never break it), alongside levels and badges (stored in `data/journal_stats.json`). Skipping snoozes a trade until tomorrow — it comes back. Saving rebuilds the workbook from the last snapshot, so entries show up in Excel straight away.
 
 ```bash
 python main.py --journal
@@ -128,47 +133,54 @@ Uses the tastytrade sandbox/certification environment instead of production.
 
 ```
 tastytrade_live_journal/
-├── main.py                 # CLI entry point, scheduling, orchestration
+├── main.py                 # CLI entry point: refresh or journal
 ├── get_token.py            # One-time OAuth helper
 ├── app/
-│   ├── settings.py         # Config loading, auth, paths
+│   ├── settings.py         # Config loading, auth, paths, logging
+│   ├── models.py           # Trade and Snapshot dataclasses, trade keys
 │   ├── api.py              # tastytrade API + yfinance fetching
-│   ├── journal.py          # FIFO matching, manual-column persistence
+│   ├── journal.py          # FIFO matching of fills into Trades
+│   ├── store.py            # Journal entries + snapshot as JSON, Excel-edit sync
 │   ├── metrics.py          # Performance math (Sharpe, Sortino, drawdown, streaks…)
 │   ├── gamify.py           # Journal XP, levels, badges, streak
-│   ├── prompt.py           # Queues unjournaled trades, writes entries back
+│   ├── prompt.py           # Queues unjournaled trades, saves cards
 │   ├── prompt_ui.py        # The tkinter journaling window
+│   ├── meter_fx.py         # The window's animated quality meter
 │   ├── theme.py            # Dark theme constants, chart styling
 │   ├── platform.py         # macOS Excel save/close/reopen
 │   ├── excel.py            # Workbook assembly + atomic save
 │   └── sheets/             # Trade_Log, Positions, Dashboard, Risk_Calc builders
+├── tests/                  # python -m unittest discover -s tests -t .
 ├── config/config.json      # Your API credentials (git-ignored)
-└── logs/                   # Refresh log, snoozes, journal stats (git-ignored)
+├── data/                   # Journal entries, snapshot, XP stats, snoozes (git-ignored)
+└── logs/                   # journal.log, rotated at 1 MB (git-ignored)
 ```
 
 ## Editing Your Trades
 
-The Trade_Log sheet has editable columns that won't be overwritten on re-runs:
+Journal columns in Trade_Log can be filled in the journaling window or typed straight into Excel. Either way they're saved to `data/journal.json` on the next refresh and survive every rebuild:
 
 | Column | Purpose |
 |--------|---------|
-| E — Option | Option contract details |
-| F — DTE | Days to expiration |
-| G — Expiry | Expiration date |
-| H — SL | Stop loss level |
-| I — Strategy | Your strategy name |
-| J — Rationale | Why you entered the trade |
-| K — Star | Rate the trade setup |
-| L — Notes | Post-trade review notes |
-| P — AAR | After-action review |
+| H — SL | Current stop (follows your live stop order while the trade is open) |
+| J — Strategy | Setup, from the dropdown |
+| K — Rationale | Comma-separated tags, shown as pills |
+| L — ⭐ | Conviction, 1–5 |
+| M — Notes | Execution, emotions, market context |
+| Q — AAR | After-action review (closed trades) |
+| U — Init SL | First stop seen; defines 1R and the R multiple |
 
-> **Note:** Since the app regenerates the file each run, any manual edits to these columns will be lost. A future update will preserve user-edited fields across runs.
+## Tests
+
+```bash
+python -m unittest discover -s tests -t .
+```
 
 ## Troubleshooting
 
 | Problem | Solution |
 |---------|----------|
 | `Config file not found` | Create `config/config.json` per step 2 |
-| `Tastytrade API failed` | Re-run `python get_token.py` to refresh your token |
-| `PermissionError` on save | Close `live_journal.xlsx` in Excel before running |
+| `Tastytrade API failed` | Check `logs/journal.log`; if it's an auth error, re-run `python get_token.py` |
+| `PermissionError` on save | Close the workbook in Excel before running |
 | Formulas show `#VALUE!` | Open in desktop Excel (Google Sheets doesn't support all formulas) |

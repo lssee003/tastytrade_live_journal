@@ -1,4 +1,6 @@
-"""Trade_Log sheet builder."""
+"""Trade_Log sheet: one row per Trade, with the journal entry's fields alongside."""
+
+from datetime import datetime
 
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.cell.text import InlineFont
@@ -6,6 +8,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from app.models import Trade, trade_key
 from app.theme import COLOR_GREEN, COLOR_RED, apply_dark_theme, add_pnl_conditional_formatting, cf_fill
 
 # Cycling accent colors for tag runs (Bloomberg-friendly palette)
@@ -31,9 +34,15 @@ STRATEGIES = {
 }
 STRATEGY_LIST = list(STRATEGIES.keys())
 
-# Trade_Log columns persisted across rebuilds, in read_manual_columns() order:
-# SL H, Strategy J, Rationale K, Star L, Notes M, AAR Q, Init SL U
-MANUAL_COLS = (8, 10, 11, 12, 13, 17, 21)
+HEADERS = [
+    "Date", "Ticker", "Entry", "Qty", "Option", "DTE", "Expiry", "SL", "Max Loss",
+    "Strategy", "Rationale", "\u2b50", "Notes", "Closing Date", "Closing", "Closing P&L",
+    "AAR", "Real P&L", "Win/Loss", "% Return", "Init SL", "1R $", "R Multiple",
+]
+# Journal entry field → column it's written to (1-based). Readers find these
+# by header instead, so a workbook from an older layout still reads correctly.
+ENTRY_COLS = {"sl": 8, "strategy": 10, "rationale": 11, "stars": 12,
+              "notes": 13, "aar": 17, "init_sl": 21}
 
 R_FORMAT = '+0.00"R";-0.00"R";0.00"R"'
 
@@ -52,74 +61,77 @@ def _to_pills(text: str) -> "CellRichText | str":
     return CellRichText(*blocks)
 
 
-def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None = None, stop_orders: dict | None = None) -> int:
-    """Build the Trade_Log sheet. Returns last data row number (n)."""
+def _from_pills(val) -> str | None:
+    """Inverse of _to_pills: rich text (or its plain "a  ·  b" form) → "a, b"."""
+    if val is None:
+        return None
+    text = "".join(b.text if hasattr(b, "text") else str(b) for b in val) \
+        if isinstance(val, CellRichText) else str(val)
+    if "·" in text:
+        return ", ".join(p.strip() for p in text.split("·") if p.strip())
+    return text
+
+
+def read_entries(ws) -> dict[str, dict]:
+    """Journal fields per trade key as they currently stand in a Trade_Log sheet."""
+    cols = {cell.value: i for i, cell in enumerate(ws[1])}
+    wanted = {f: HEADERS[c - 1] for f, c in ENTRY_COLS.items()}
+    if not all(h in cols for h in ("Date", "Ticker", "Option", *wanted.values())):
+        return {}
+    out = {}
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        date, ticker = row[cols["Date"]], row[cols["Ticker"]]
+        if ticker is None or not isinstance(date, datetime):
+            continue
+        cells = {}
+        for f, header in wanted.items():
+            val = row[cols[header]] if cols[header] < len(row) else None
+            if f == "rationale":
+                val = _from_pills(val)
+            elif val is not None and not isinstance(val, (str, int, float)):
+                val = str(val)
+            cells[f] = val
+        out[trade_key(date, ticker, row[cols["Option"]])] = cells
+    return out
+
+
+def build_trade_log_sheet(wb, trades: list[Trade], entries: dict[str, dict]) -> int:
+    """Build the Trade_Log sheet. Returns last data row number (n).
+
+    entries: journal entries by trade key, live stops already applied
+    (store.apply_live_stops).
+    """
     ws = wb.active
     ws.title = "Trade_Log"
-
-    # Insert "Max Loss" column (I) between SL and Strategy
-    original_headers = journal_data[0]
-    headers = original_headers[:8] + ["Max Loss"] + original_headers[8:]
-    extended = headers + ["Real P&L", "Win/Loss", "% Return",
-                          "Init SL", "1R $", "R Multiple"]
-    for c, h in enumerate(extended, 1):
+    for c, h in enumerate(HEADERS, 1):
         ws.cell(row=1, column=c, value=h)
 
-    data_rows = journal_data[1:]
-    n = 1 + len(data_rows)
-    for i, row_data in enumerate(data_rows):
-        r = i + 2
+    n = 1 + len(trades)
+    for r, t in enumerate(trades, 2):
+        for c, val in enumerate((t.entry_date, t.ticker, t.entry_price, t.qty,
+                                 t.option, t.dte, t.expiry), 1):
+            ws.cell(row=r, column=c, value=val)
+        ws.cell(row=r, column=14, value=t.close_date)
+        ws.cell(row=r, column=15, value=t.close_price)
+        ws.cell(row=r, column=16, value=t.pnl)
 
-        # Columns A-H (1-8) from row_data[0:8]
-        for c in range(8):
-            ws.cell(row=r, column=c + 1, value=row_data[c])
+        entry = entries.get(t.key, {})
+        for field, col in ENTRY_COLS.items():
+            if field == "sl" and not t.is_open:
+                continue  # a closed trade's stop lives on as Init SL
+            val = entry.get(field)
+            if val is not None:
+                ws.cell(row=r, column=col, value=_to_pills(str(val)) if field == "rationale" else val)
 
-        # Column I (9): Max Loss formula
+        # I: Max Loss
         ws.cell(row=r, column=9,
                 value=f'=IF(H{r}="","",(H{r}-C{r})*D{r}*IF(E{r}<>"",100,1))')
-
-        # Columns J-Q (10-17) from row_data[8:16]
-        for c in range(8, 16):
-            ws.cell(row=r, column=c + 2, value=row_data[c])
-
-        # Restore user-entered manual columns (SL H, Strategy J, Rationale K,
-        # Star L, Notes M, AAR Q, Init SL U)
-        is_open = row_data[12] is None  # no closing date
-        if manual_data:
-            key = (row_data[0], row_data[1], row_data[4])  # Date, Ticker, Option
-            saved = manual_data.get(key)
-            if saved:
-                for col, val in zip(MANUAL_COLS, saved):
-                    if col == 8 and not is_open:
-                        continue  # never restore SL for closed positions
-                    if val is not None:
-                        ws.cell(row=r, column=col, value=val)
-
-        # Rationale: format as pills
-        rationale_cell = ws.cell(row=r, column=11)
-        if rationale_cell.value:
-            rationale_cell.value = _to_pills(str(rationale_cell.value))
-
-        # Auto-fill SL (col H) from live stop orders for open positions
-        if is_open and stop_orders:
-            ticker = row_data[1]
-            stop_price = stop_orders.get(ticker)
-            if stop_price is not None:
-                ws.cell(row=r, column=8, value=stop_price)
-
-        # U: Init SL — the first stop ever seen for this trade. Frozen once set,
-        # so trailing the live stop later doesn't shrink 1R after the fact.
-        init_sl = ws.cell(row=r, column=21)
-        if init_sl.value is None and is_open and ws.cell(row=r, column=8).value is not None:
-            init_sl.value = ws.cell(row=r, column=8).value
-
         # R: Realized P&L (100x multiplier for options)
         ws.cell(row=r, column=18, value=f'=IF(O{r}="",0,(O{r}-C{r})*D{r}*IF(E{r}<>"",100,1))')
         # S: Win/Loss — exercised/assigned option legs get a settlement label
         # instead of Win/Loss (the premium isn't an independent win or loss).
-        settlement = row_data[16] if len(row_data) > 16 else None
-        if settlement:
-            ws.cell(row=r, column=19, value=settlement.capitalize())
+        if t.settlement:
+            ws.cell(row=r, column=19, value=t.settlement.capitalize())
         else:
             ws.cell(row=r, column=19,
                     value=f'=IF(O{r}="","Open",IF(R{r}>0,"Win",IF(R{r}<0,"Loss","Break Even")))')
@@ -127,7 +139,7 @@ def build_trade_log_sheet(wb, journal_data: list[list], manual_data: dict | None
         ws.cell(row=r, column=20, value=f'=IF(O{r}="","",R{r}/ABS(C{r}*D{r}*IF(E{r}<>"",100,1)))')
         ws.cell(row=r, column=20).number_format = "0.00%"
         # V: 1R $ — initial risk; blank when the stop sits on the wrong side of entry
-        if settlement:
+        if t.settlement:
             ws.cell(row=r, column=22, value="")
         else:
             ws.cell(row=r, column=22,

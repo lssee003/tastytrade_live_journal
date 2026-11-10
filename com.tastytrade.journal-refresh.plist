@@ -10,7 +10,6 @@
     <array>
         <string>__PROJECT_DIR__/.venv/bin/python3</string>
         <string>__PROJECT_DIR__/main.py</string>
-        <string>--refresh</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -160,10 +159,11 @@
     <key>RunAtLoad</key>
     <true/>
 
+    <!-- App logs go to logs/journal.log; this only catches crashes and stray prints -->
     <key>StandardOutPath</key>
-    <string>__PROJECT_DIR__/logs/refresh.log</string>
+    <string>__PROJECT_DIR__/logs/launchd.log</string>
 
     <key>StandardErrorPath</key>
-    <string>__PROJECT_DIR__/logs/refresh.log</string>
+    <string>__PROJECT_DIR__/logs/launchd.log</string>
 </dict>
 </plist>

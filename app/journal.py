@@ -1,13 +1,10 @@
-"""Journal data building from API trade history and symbol extraction."""
+"""Turn tastytrade transaction history into FIFO-matched Trades."""
 
 import logging
-import re
 from collections import defaultdict
 from datetime import date as dt_date, datetime
 
-import openpyxl
-
-from app.settings import LIVE_JOURNAL_FILE
+from app.models import Trade
 
 log = logging.getLogger("journal")
 
@@ -27,110 +24,43 @@ def _parse_occ_symbol(occ: str) -> dict | None:
         return None
 
 
-def extract_symbols(journal_data: list[list]) -> list[str]:
-    """Unique ticker symbols from column B."""
-    return sorted({row[1] for row in journal_data[1:] if row[1] is not None})
+def _midnight(d: dt_date) -> datetime:
+    return datetime(d.year, d.month, d.day)
 
 
-def extract_open_symbols(journal_data: list[list]) -> list[str]:
-    """Symbols with at least one open equity position (column N empty).
-
-    Excludes options (column E populated) since yfinance can't price them.
-    """
-    syms = set()
-    for row in journal_data[1:]:
-        if row[1] is not None and row[13] is None and row[4] is None:
-            syms.add(row[1])
-    return sorted(syms)
-
-
-def _strip_pills(val) -> str | None:
-    """Convert rich-text or bracketed pill format back to plain comma-separated."""
-    if val is None:
-        return None
-    # CellRichText: extract plain text from each TextBlock
-    if not isinstance(val, str):
-        try:
-            text = ''.join(block.text if hasattr(block, 'text') else str(block) for block in val)
-        except TypeError:
-            text = str(val)
-    else:
-        text = val
-    # Rich-text pills use · as separator
-    if '·' in text:
-        parts = [p.strip() for p in text.split('·') if p.strip()]
-        return ', '.join(parts)
-    # Legacy bracket format
-    if '[' in text:
-        parts = re.findall(r'\[([^\]]+)\]', text)
-        if parts:
-            return ', '.join(parts)
-    return text
-
-
-def header_index(ws, header: str) -> int:
-    """0-based index of a Trade_Log column by its header — computed columns
-    have moved between versions, so readers look them up rather than hardcode."""
-    for i, cell in enumerate(ws[1]):
-        if cell.value == header:
-            return i
-    raise KeyError(header)
-
-
-def read_manual_columns() -> dict[tuple, tuple]:
-    """Read user-entered manual columns from existing Trade_Log sheet.
-
-    Returns a dict keyed by (Date, Ticker, Option) mapping to
-    (SL, Strategy, Rationale, Star, Notes, AAR, Init SL) values.  Returns an
-    empty dict if the file doesn't exist or has no manual data.
-    """
-    if not LIVE_JOURNAL_FILE.exists():
+def _option_fields(occ: str | None, entry_date: dt_date) -> dict:
+    """option / dte / expiry for an OCC symbol; empty for equities."""
+    parsed = _parse_occ_symbol(occ) if occ else None
+    if not parsed:
         return {}
-
-    wb = openpyxl.load_workbook(str(LIVE_JOURNAL_FILE), data_only=True)
-    if "Trade_Log" not in wb.sheetnames:
-        wb.close()
-        return {}
-
-    ws = wb["Trade_Log"]
-    init_sl = header_index(ws, "Init SL")
-    manual: dict[tuple, tuple] = {}
-    for row in ws.iter_rows(min_row=2, max_col=init_sl + 1, values_only=True):
-        row = tuple(row) + (None,) * (init_sl + 1 - len(row))
-        # Key: Date + Ticker + Option only — entry price excluded because the API
-        # can compute a slightly different average across runs (multiple fills).
-        key = (row[0], row[1], row[4])  # Date, Ticker, Option
-        # H=SL(7), J=Strategy(9), K=Rationale(10), L=Star(11), M=Notes(12),
-        # Q=AAR(16), Init SL by header
-        rationale = _strip_pills(row[10])
-        vals = (row[7], row[9], rationale, row[11], row[12], row[16], row[init_sl])
-        if any(v is not None for v in vals):
-            manual[key] = vals
-    wb.close()
-    log.info("Read %d manual entries from existing Trade_Log", len(manual))
-    return manual
+    return {
+        "option": f'{parsed["call_put"]} ${parsed["strike"]:.2f}',
+        "dte": (parsed["expiry"] - entry_date).days,
+        "expiry": _midnight(parsed["expiry"]),
+    }
 
 
+def extract_symbols(trades: list[Trade]) -> list[str]:
+    """Unique tickers across all trades."""
+    return sorted({t.ticker for t in trades})
 
-def build_journal_from_api(positions, trades, start_date: str | None = None) -> list[list]:
-    """Build journal data from live tastytrade positions and trade history.
 
-    Includes both currently-open positions AND closed round-trip trades.
-    Handles both long (BTO->STC) and short (STO->BTC) trades.
-    Short positions use negative quantity so Excel formulas work correctly.
-    Uses FIFO matching per symbol per direction. Sorted by date descending.
+def extract_open_symbols(trades: list[Trade]) -> list[str]:
+    """Tickers with at least one open equity position (yfinance can't price options)."""
+    return sorted({t.ticker for t in trades if t.is_open and t.option is None})
+
+
+def build_trades(transactions, start_date: str | None = None) -> list[Trade]:
+    """Open positions and closed round-trips from trade history, newest first.
+
+    Handles both long (BTO->STC) and short (STO->BTC) trades; shorts carry a
+    negative qty. FIFO matching per symbol per direction.
     """
-    headers = [
-        "Date", "Ticker", "Entry", "Qty", "Option", "DTE", "Expiry", "SL",
-        "Strategy", "Rationale", "\u2b50", "Notes",
-        "Closing Date", "Closing", "Closing P&L", "AAR",
-    ]
-
     sd = dt_date.fromisoformat(start_date) if start_date else None
 
-    relevant = trades
+    relevant = transactions
     if sd:
-        relevant = [t for t in trades if t.transaction_date >= sd]
+        relevant = [t for t in transactions if t.transaction_date >= sd]
 
     long_opens: dict[str, list] = defaultdict(list)
     long_closes: dict[str, list] = defaultdict(list)
@@ -161,71 +91,41 @@ def build_journal_from_api(positions, trades, start_date: str | None = None) -> 
     long_matched, long_remaining = _fifo_match(long_opens, long_closes, +1)
     short_matched, short_remaining = _fifo_match(short_opens, short_closes, -1)
 
-    all_matched = long_matched + short_matched
-    all_remaining: dict[str, list] = {}
-    for d in (long_remaining, short_remaining):
-        for sym, entries in d.items():
-            all_remaining.setdefault(sym, []).extend(entries)
+    # (executed_at, Trade) pairs — executed_at gives a stable intra-day order
+    keyed: list[tuple[datetime, Trade]] = []
 
-    # (sort_key, row) pairs — sort_key is executed_at for stable intra-day ordering
-    keyed_rows: list[tuple] = []
+    for sym in sorted(long_remaining.keys() | short_remaining.keys()):
+        for o, qty_sign in long_remaining.get(sym, []) + short_remaining.get(sym, []):
+            keyed.append((o["executed_at"], Trade(
+                entry_date=_midnight(o["date"]),
+                ticker=o["symbol"],
+                entry_price=o["avg_price"],
+                qty=int(o["total_qty"]) * qty_sign,
+                **_option_fields(o.get("occ_symbol"), o["date"]),
+            )))
 
-    # Open positions
-    for sym in sorted(all_remaining.keys()):
-        for o, qty_sign in all_remaining[sym]:
-            entry_date = o["date"]
-            if sd and entry_date < sd:
-                entry_date = sd
-            row = [None] * 16
-            row[0] = datetime(entry_date.year, entry_date.month, entry_date.day)
-            row[1] = o["symbol"]
-            row[2] = o["avg_price"]
-            row[3] = int(o["total_qty"]) * qty_sign
-            occ = o.get("occ_symbol")
-            if occ:
-                parsed = _parse_occ_symbol(occ)
-                if parsed:
-                    row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
-                    row[5] = (parsed["expiry"] - entry_date).days
-                    row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
-            row.append(None)  # settlement marker (col 16); open legs have none
-            keyed_rows.append((o["executed_at"], row))
-
-    # Closed round-trips
-    for m in all_matched:
-        entry_date = m["entry_date"]
-        if sd and entry_date < sd:
-            entry_date = sd
-        row = [None] * 16
-        row[0] = datetime(entry_date.year, entry_date.month, entry_date.day)
-        row[1] = m["symbol"]
-        row[2] = m["entry_price"]
-        row[3] = m["qty"]
-        close_date = m["close_date"]
-        row[12] = datetime(close_date.year, close_date.month, close_date.day)
-        row[13] = m["close_price"]
+    for m in long_matched + short_matched:
         multiplier = 100 if m.get("occ_symbol") else 1
-        row[14] = (m["close_price"] - m["entry_price"]) * m["qty"] * multiplier
-        occ = m.get("occ_symbol")
-        if occ:
-            parsed = _parse_occ_symbol(occ)
-            if parsed:
-                row[4] = f'{parsed["call_put"]} ${parsed["strike"]:.2f}'
-                row[5] = (parsed["expiry"] - entry_date).days
-                row[6] = datetime(parsed["expiry"].year, parsed["expiry"].month, parsed["expiry"].day)
-        # Settlement marker (col 16): "exercised"/"assigned"/None — drives the
-        # Win/Loss label + greying in the Trade_Log sheet, no text in Option col.
-        row.append(m.get("settlement"))
-        keyed_rows.append((m["entry_executed_at"], row))
+        keyed.append((m["entry_executed_at"], Trade(
+            entry_date=_midnight(m["entry_date"]),
+            ticker=m["symbol"],
+            entry_price=m["entry_price"],
+            qty=m["qty"],
+            close_date=_midnight(m["close_date"]),
+            close_price=m["close_price"],
+            pnl=(m["close_price"] - m["entry_price"]) * m["qty"] * multiplier,
+            # drives the Win/Loss label + greying in the Trade_Log sheet
+            settlement=m.get("settlement"),
+            **_option_fields(m.get("occ_symbol"), m["entry_date"]),
+        )))
 
-    keyed_rows.sort(key=lambda x: x[0], reverse=True)
-    data_rows = [row for _, row in keyed_rows]
+    keyed.sort(key=lambda x: x[0], reverse=True)
+    trades = [t for _, t in keyed]
 
     log.info("Journal: %d open, %d closed (%d long, %d short)",
-             sum(1 for r in data_rows if r[13] is None),
-             sum(1 for r in data_rows if r[13] is not None),
+             sum(t.is_open for t in trades), sum(not t.is_open for t in trades),
              len(long_matched), len(short_matched))
-    return [headers] + data_rows
+    return trades
 
 
 def _aggregate_fills(fill_list):
