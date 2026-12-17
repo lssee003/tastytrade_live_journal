@@ -46,9 +46,18 @@ class MetricsTest(unittest.TestCase):
         trades = [closed(p, d) for p, d in ((1, 2), (1, 3), (-1, 4), (-1, 5), (-1, 6), (1, 7))]
         self.assertEqual(metrics.streaks(trades[::-1]), {"current": 1, "max_win": 2, "max_loss": 3})
 
+    def test_equity_curve_is_one_point_per_trading_day(self):
+        # Mon 2 Mar and Mon 9 Mar closes; flat days carry the balance, weekends are skipped,
+        # and the curve runs on to today
+        points = metrics.equity_curve([closed(100, 2), closed(50, 9)], today=date(2026, 3, 11))
+        self.assertEqual(points, [("27 Feb", 0.0), ("02 Mar", 100), ("03 Mar", 100), ("04 Mar", 100),
+                                  ("05 Mar", 100), ("06 Mar", 100), ("09 Mar", 150), ("10 Mar", 150),
+                                  ("11 Mar", 150)])
+
     def test_equity_curve_and_drawdown(self):
-        points = metrics.equity_curve([closed(100, 2), closed(-300, 3), closed(50, 4)])
-        self.assertEqual(points, [("01 Mar", 0.0), ("02 Mar", 100), ("03 Mar", -200), ("04 Mar", -150)])
+        points = metrics.equity_curve([closed(100, 2), closed(-300, 3), closed(50, 4)],
+                                      today=date(2026, 3, 4))
+        self.assertEqual(points, [("27 Feb", 0.0), ("02 Mar", 100), ("03 Mar", -200), ("04 Mar", -150)])
         dd = metrics.drawdown(points, 1000)
         self.assertEqual((dd["max"], dd["current"]), (300, 250))
         self.assertAlmostEqual(dd["max_pct"], 300 / 1100)

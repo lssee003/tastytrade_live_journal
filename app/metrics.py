@@ -76,19 +76,30 @@ def streaks(trades: list[Trade]) -> dict:
     return {"current": current, "max_win": max_win, "max_loss": abs(max_loss)}
 
 
-def equity_curve(trades: list[Trade]) -> list[tuple[str, float]]:
-    """(date_label, cumulative realized P&L) with a $0 baseline the day before."""
+def equity_curve(trades: list[Trade], today: dt_date | None = None) -> list[tuple[str, float]]:
+    """(date_label, cumulative realized P&L), one point per weekday from a $0
+    baseline the trading day before the first close through today, so the
+    x-axis is proportional to time and quiet stretches show as flat."""
     daily = daily_pnl(trades)
     if not daily:
         log.info("No closed trades — equity chart will be empty")
         return []
-    dates = sorted(daily)
-    points = [((dates[0] - timedelta(days=1)).strftime("%d %b"), 0.0)]
-    cumulative = 0.0
-    for d in dates:
-        cumulative += daily[d]
-        points.append((d.strftime("%d %b"), round(cumulative, 2)))
+    day = _prev_weekday(min(daily))
+    last = max(today or dt_date.today(), max(daily))
+    points, cumulative = [], 0.0
+    while day <= last:
+        if day.weekday() < 5 or day in daily:   # a weekend close still gets its point
+            cumulative += daily.get(day, 0.0)
+            points.append((day.strftime("%d %b"), round(cumulative, 2)))
+        day += timedelta(days=1)
     return points
+
+
+def _prev_weekday(d: dt_date) -> dt_date:
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
 
 
 def drawdown(equity_points, starting_capital: float) -> dict:

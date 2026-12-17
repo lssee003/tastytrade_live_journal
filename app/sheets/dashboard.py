@@ -222,6 +222,8 @@ def _build_equity_chart(ws, points):
     line.width = 32000
     chart.series[0].smooth = False
     chart.y_axis.numFmt = "$#,##0"
+    # one point per trading day — label about a dozen of them
+    chart.x_axis.tickLblSkip = chart.x_axis.tickMarkSkip = max(1, round(len(points) / 12))
     place_chart(ws, chart, _SLOTS[0], _CHART_TOP, _SLOTS[2] + 1, _CHART_BOTTOM)
 
 
