@@ -8,7 +8,7 @@ The generated Excel file has 4 sheets:
 
 - **Trade_Log** — All your trades (open + closed) with formulas for Realized P&L, Win/Loss, % Return, and **R Multiple**. Editable columns for SL, Strategy, Rationale, Star rating, Notes, AAR and **Init SL** (the first stop seen for a trade — frozen so trailing a stop never shrinks 1R after the fact).
 - **Positions** — Open positions with live prices, unrealized/realized P&L, stop loss and $ at risk.
-- **Dashboard** — KPI cards (Net P&L, Win Rate, Avg R, Profit Factor, Sharpe), equity curve, R-multiple distribution, monthly P&L, and panels for account, risk-adjusted ratios (Sharpe, Sortino, Calmar, volatility, drawdown), R-multiples, trade stats, discipline (journal completion, stops, overtrading, XP level) and per-setup edge.
+- **Dashboard** — KPI cards (Net P&L, Win Rate, Avg R, Profit Factor, Sharpe), equity curve, R-multiple distribution, monthly P&L, and panels for account, risk-adjusted ratios (Sharpe, Sortino, Calmar, volatility, drawdown), R-multiples, trade stats, discipline (journal completion, stops, overtrading, XP level) and per-setup edge. A trade you scale out of counts once in win rate, profit factor, streaks and R stats, as soon as its last share is closed; P&L and Total R include every partial exit.
 - **Risk_Calc** — Position sizer: shares by risk, an order ticket, reward/risk, R ladder, three-stop exit plan and portfolio heat. Gold cells are the only editable cells (Tab jumps between them) and their values survive refreshes.
 
 ## Prerequisites
@@ -169,6 +169,15 @@ Journal columns in Trade_Log can be filled in the journaling window or typed str
 | M — Notes | Execution, emotions, market context |
 | Q — AAR | After-action review (closed trades) |
 | U — Init SL | First stop seen; defines 1R and the R multiple |
+
+The R columns after it are computed:
+
+| Column | Meaning |
+|--------|---------|
+| V — 1R $ | Risk on the whole entry at Init SL (partial closes share it) |
+| W — R Multiple | Hidden. This row's realized P&L ÷ 1R — what the piece added to the account; feeds Trade R and Total R |
+| X — Exit R | (exit − entry) ÷ (entry − Init SL) — how far price ran, regardless of size sold |
+| Y — Trade R | Whole trade's R (sum of W), on its first row once fully closed — the Dashboard's per-trade R stats use this, Total R uses W |
 
 ## Tests
 

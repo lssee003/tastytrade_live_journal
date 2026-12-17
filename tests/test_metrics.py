@@ -21,6 +21,27 @@ class MetricsTest(unittest.TestCase):
                          (250, 4, 2, 1, 1))
         self.assertEqual((k["win_rate"], k["profit_factor"], k["payoff"]), (0.5, 6, 3))
 
+    def test_scale_outs_count_as_one_trade(self):
+        entry = datetime(2026, 3, 2)
+
+        def piece(qty, pnl, day):
+            return Trade(entry_date=entry, ticker="SC", entry_price=10, qty=qty,
+                         close_date=datetime(2026, 3, day), close_price=10 + pnl / qty, pnl=pnl)
+
+        still_open = Trade(entry_date=datetime(2026, 3, 3), ticker="OP", entry_price=5, qty=100)
+        trades = [piece(50, 200, 4), piece(50, -60, 5),       # one trade: net +140
+                  still_open, Trade(entry_date=datetime(2026, 3, 3), ticker="OP", entry_price=5,
+                                    qty=20, close_date=datetime(2026, 3, 4), close_price=4, pnl=-20)]
+
+        trips = metrics.round_trips(trades)
+        self.assertEqual(len(trips), 1)  # OP still has shares open
+        self.assertEqual((trips[0].qty, trips[0].pnl, trips[0].close_date, trips[0].close_price),
+                         (100, 140, datetime(2026, 3, 5), 11.4))
+
+        k = metrics.kpis(trades)
+        self.assertEqual((k["total_pnl"], k["trades"], k["wins"], k["losses"]), (120, 1, 1, 0))
+        self.assertEqual(metrics.streaks(trades)["max_loss"], 0)
+
     def test_streaks_follow_closing_date(self):
         trades = [closed(p, d) for p, d in ((1, 2), (1, 3), (-1, 4), (-1, 5), (-1, 6), (1, 7))]
         self.assertEqual(metrics.streaks(trades[::-1]), {"current": 1, "max_win": 2, "max_loss": 3})

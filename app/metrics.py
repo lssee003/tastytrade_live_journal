@@ -3,6 +3,7 @@
 import logging
 import math
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import date as dt_date, datetime, timedelta
 
 from app.models import Trade
@@ -17,29 +18,50 @@ def closed_trades(trades: list[Trade]) -> list[Trade]:
     return [t for t in trades if t.is_closed]
 
 
+def round_trips(trades: list[Trade]) -> list[Trade]:
+    """Fully closed entries, one Trade each: partial closes of an entry (same
+    trade key) are summed, closing on the last exit at the size-weighted exit
+    price. Entries with shares still open are left out — the trade isn't done."""
+    groups: dict[str, list[Trade]] = defaultdict(list)
+    for t in trades:
+        groups[t.key].append(t)
+    trips = []
+    for rows in groups.values():
+        if not all(t.is_closed for t in rows):
+            continue
+        qty = sum(t.qty for t in rows)
+        trips.append(replace(
+            rows[0], qty=qty, pnl=round(sum(t.pnl for t in rows), 2),
+            close_date=max(t.close_date for t in rows),
+            close_price=round(sum(t.close_price * t.qty for t in rows) / qty, 4) if qty else None,
+            settlement=next((t.settlement for t in rows if t.settlement), None)))
+    return trips
+
+
 def kpis(trades: list[Trade]) -> dict:
-    """Headline numbers: P&L, win/loss counts, win rate, profit factor, payoff."""
-    closed = closed_trades(trades)
-    wins = [t.pnl for t in closed if t.pnl > 0]
-    losses = [t.pnl for t in closed if t.pnl < 0]
+    """Headline numbers. P&L counts every realized piece; win/loss counts,
+    win rate, profit factor and payoff are per round trip."""
+    trips = round_trips(trades)
+    wins = [t.pnl for t in trips if t.pnl > 0]
+    losses = [t.pnl for t in trips if t.pnl < 0]
     gross_win, gross_loss = sum(wins), abs(sum(losses))
     avg_win = gross_win / len(wins) if wins else 0.0
     avg_loss = gross_loss / len(losses) if losses else 0.0
     return {
-        "total_pnl": round(sum(t.pnl for t in closed), 2),
-        "trades": len(closed),
+        "total_pnl": round(sum(t.pnl for t in closed_trades(trades)), 2),
+        "trades": len(trips),
         "wins": len(wins),
         "losses": len(losses),
-        "breakeven": len(closed) - len(wins) - len(losses),
-        "win_rate": len(wins) / len(closed) if closed else 0.0,
+        "breakeven": len(trips) - len(wins) - len(losses),
+        "win_rate": len(wins) / len(trips) if trips else 0.0,
         "profit_factor": gross_win / gross_loss if gross_loss else 0.0,
         "payoff": avg_win / avg_loss if avg_loss else 0.0,
     }
 
 
 def streaks(trades: list[Trade]) -> dict:
-    """Current / max win and loss streaks, scanned by closing date."""
-    closed = sorted(closed_trades(trades), key=lambda t: t.close_date)
+    """Current / max win and loss streaks over round trips, by final close."""
+    closed = sorted(round_trips(trades), key=lambda t: t.close_date)
     max_win = max_loss = current = 0
     for t in closed:
         pnl = t.pnl

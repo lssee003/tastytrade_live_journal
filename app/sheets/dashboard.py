@@ -10,7 +10,9 @@ narrow spacer columns, so KPI cards, charts and panels all line up.
   Rows 39+    Monthly P&L chart (2 slots) + Setup Edge table (3 slots)
 
 Hidden helper columns AA-AH hold chart source data. R-based numbers are live
-Excel formulas over Trade_Log!W so editing an Init SL updates the dashboard.
+Excel formulas so editing an Init SL updates the dashboard: per-trade stats
+read Trade_Log!Y (one value per fully closed entry, scale-outs combined) and
+totals read Trade_Log!W (every realized piece, open trades included).
 """
 
 from datetime import datetime
@@ -95,7 +97,8 @@ def _write_title(ws, activity, start_date):
 
     sub = _merge(ws, 3, 2, _LAST_COL,
                  f"Updated {datetime.now().strftime('%a %d %b %Y  %H:%M')}  ·  "
-                 "realized P&L basis  ·  R = P&L ÷ initial risk (Trade_Log Init SL)")
+                 "realized P&L basis  ·  R = P&L ÷ initial risk (Trade_Log Init SL), "
+                 "partial exits combined per trade")
     sub.font = _font(TEXT_MUTED, 9, italic=True)
     sub.alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[2].height = 34
@@ -156,7 +159,7 @@ def _pnl_rules(size):
 def _kpi_cards(k, account, ratios, n):
     start = account["nlv"]
     ret = k["total_pnl"] / start if start else 0
-    x = _tl("W", n)
+    x = _tl("Y", n)
 
     if k["trades"] == 0:
         pf_value = "—"
@@ -223,8 +226,8 @@ def _build_equity_chart(ws, points):
 
 
 def _build_r_distribution_chart(ws, n):
-    """Histogram of R multiples — live COUNTIFS over Trade_Log!W."""
-    x = _tl("W", n)
+    """Histogram of per-trade R — live COUNTIFS over Trade_Log!Y."""
+    x = _tl("Y", n)
     rows = []
     for label, lo, hi, _ in _R_BINS:
         crit = []
@@ -361,7 +364,7 @@ def _risk_adjusted_panel(ws, ratios, dd):
 
 
 def _r_panel(ws, n):
-    x, v, b = _tl("W", n), _tl("U", n), _tl("B", n)
+    x, w, v, b = _tl("Y", n), _tl("W", n), _tl("U", n), _tl("B", n)
     r_rules = _pnl_rules(10)
     _panel(ws, _SLOTS[2], "R-MULTIPLE", COLOR_GREEN, [
         ("Expectancy", f'=IFERROR(AVERAGE({x}),"—")', R_FORMAT, r_rules),
@@ -369,17 +372,19 @@ def _r_panel(ws, n):
         ("Avg Loser", f'=IFERROR(AVERAGEIF({x},"<0"),"—")', R_FORMAT, r_rules),
         ("Best Trade", f'=IF(COUNT({x})=0,"—",MAX({x}))', R_FORMAT, r_rules),
         ("Worst Trade", f'=IF(COUNT({x})=0,"—",MIN({x}))', R_FORMAT, r_rules),
-        ("Total R", f"=SUM({x})", R_FORMAT, r_rules),
+        ("Total R", f"=SUM({w})", R_FORMAT, r_rules),
         ("Trades ≥ 2R", f'=COUNTIF({x},">=2")', "#,##0"),
         ("Stop Coverage", f"=IFERROR(COUNT({v})/COUNTA({b}),0)", "0%",
          [CellIsRule(operator="lessThan", formula=["0.9"], font=_font(COLOR_RED, 10, True))]),
     ])
 
 
-def _trade_stats_panel(ws, trades, n, streak_data):
-    closed = metrics.closed_trades(trades)
-    wins = [t for t in closed if t.pnl > 0]
-    losses = [t for t in closed if t.pnl < 0]
+def _trade_stats_panel(ws, trades, streak_data):
+    """Per round trip: scale-outs of one entry are a single trade."""
+    trips = metrics.round_trips(trades)
+    wins = [t for t in trips if t.pnl > 0]
+    losses = [t for t in trips if t.pnl < 0]
+    still_open = len({t.key for t in trades if t.is_open})
 
     def avg(vals):
         return sum(vals) / len(vals) if vals else 0.0
@@ -388,8 +393,7 @@ def _trade_stats_panel(ws, trades, n, streak_data):
         return avg([(t.close_date - t.entry_date).days for t in rows])
 
     _panel(ws, _SLOTS[3], "TRADE STATS", COLOR_ORANGE, [
-        ("Closed / Open", f'=COUNTIF({_tl("N", n)},"<>")&" / "&COUNTIFS({_tl("B", n)},"<>",{_tl("N", n)},"")',
-         "@"),
+        ("Closed / Open", f"{len(trips)} / {still_open}", "@"),
         ("Avg Win", avg([t.pnl for t in wins]), _SIGNED_MONEY, _pnl_rules(10)),
         ("Avg Loss", avg([t.pnl for t in losses]), _SIGNED_MONEY, _pnl_rules(10)),
         ("Largest Win", max((t.pnl for t in wins), default=0), _SIGNED_MONEY, _pnl_rules(10)),
@@ -436,7 +440,9 @@ def _discipline_panel(ws, n, activity, streak_data, journal_stats):
 # ─── Setup Edge ──────────────────────────────────────────────────────────────
 
 def _setup_edge_table(ws, n, strategies):
-    """Per-strategy scorecard, live formulas over Trade_Log columns J/N/S/R/W."""
+    """Per-strategy scorecard, live formulas over Trade_Log columns J/R/W/Y.
+    CLOSED, WIN % and AVG R are per round trip (Trade R); NET P&L and TOTAL R
+    count every realized piece."""
     cols = [_SLOTS[2], _SLOTS[2] + 1, _SLOTS[3], _SLOTS[3] + 1, _SLOTS[4], _SLOTS[4] + 1]
     headers = ["SETUP", "CLOSED", "WIN %", "NET P&L", "AVG R", "TOTAL R"]
     r0 = _BOTTOM_ROW
@@ -457,19 +463,19 @@ def _setup_edge_table(ws, n, strategies):
         cell.alignment = Alignment(horizontal="center", vertical="center")
         return r0 + 1
 
-    j, nn, t, rr, x = (_tl(c, n) for c in "JNSRW")
+    j, rr, w, x = (_tl(c, n) for c in "JRWY")
     for i, name in enumerate(strategies):
         r = r0 + 1 + i
         crit = '""' if name == "UNTAGGED" else f"{get_column_letter(cols[0])}{r}"
         fill = FILL_PRIMARY if i % 2 == 0 else FILL_ALT
         values = [
             (name, "@"),
-            (f'=COUNTIFS({j},{crit},{nn},"<>")', "#,##0"),
-            (f'=IF({get_column_letter(cols[1])}{r}=0,"—",COUNTIFS({j},{crit},{t},"Win")/{get_column_letter(cols[1])}{r})',
+            (f'=COUNTIFS({j},{crit},{x},">-1E+300")', "#,##0"),
+            (f'=IF({get_column_letter(cols[1])}{r}=0,"—",COUNTIFS({j},{crit},{x},">0")/{get_column_letter(cols[1])}{r})',
              "0%"),
             (f"=SUMIFS({rr},{j},{crit})", _SIGNED_MONEY),
             (f'=IFERROR(AVERAGEIFS({x},{j},{crit}),"—")', R_FORMAT),
-            (f"=SUMIFS({x},{j},{crit})", R_FORMAT),
+            (f"=SUMIFS({w},{j},{crit})", R_FORMAT),
         ]
         for c in span:
             ws.cell(row=r, column=c).fill = fill
@@ -565,7 +571,7 @@ def build_dashboard_sheet(wb, trades: list[Trade], account_data: dict, n: int,
     _account_panel(ws, account_data)
     _risk_adjusted_panel(ws, ratios, dd)
     _r_panel(ws, n)
-    _trade_stats_panel(ws, trades, n, streak_data)
+    _trade_stats_panel(ws, trades, streak_data)
     _discipline_panel(ws, n, activity, streak_data, journal_stats)
 
     _write_section(ws, _BOTTOM_ROW - 1, "MONTHLY  ·  SETUP EDGE")

@@ -38,6 +38,7 @@ HEADERS = [
     "Date", "Ticker", "Entry", "Qty", "Option", "DTE", "Expiry", "SL", "Max Loss",
     "Strategy", "Rationale", "\u2b50", "Notes", "Closing Date", "Closing", "Closing P&L",
     "AAR", "Real P&L", "Win/Loss", "% Return", "Init SL", "1R $", "R Multiple",
+    "Exit R", "Trade R",
 ]
 # Journal entry field → column it's written to (1-based). Readers find these
 # by header instead, so a workbook from an older layout still reads correctly.
@@ -138,15 +139,32 @@ def build_trade_log_sheet(wb, trades: list[Trade], entries: dict[str, dict]) -> 
         # T: % Return
         ws.cell(row=r, column=20, value=f'=IF(O{r}="","",R{r}/ABS(C{r}*D{r}*IF(E{r}<>"",100,1)))')
         ws.cell(row=r, column=20).number_format = "0.00%"
-        # V: 1R $ — initial risk; blank when the stop sits on the wrong side of entry
+        # V: 1R $ — initial risk of the whole entry (partial closes share one entry,
+        # so every row carries the combined 1R); blank when the stop sits on the wrong side
         if t.settlement:
             ws.cell(row=r, column=22, value="")
         else:
+            same = (f'($A$2:$A${n}=A{r})*($B$2:$B${n}=B{r})*($E$2:$E${n}=E{r})'
+                    f'*($C$2:$C${n}-U{r})*$D$2:$D${n}')
             ws.cell(row=r, column=22,
-                    value=f'=IF(U{r}="","",IF((C{r}-U{r})*D{r}>0,(C{r}-U{r})*D{r}*IF(E{r}<>"",100,1),""))')
+                    value=f'=IF(U{r}="","",IF((C{r}-U{r})*D{r}>0,'
+                          f'SUMPRODUCT({same})*IF(E{r}<>"",100,1),""))')
         # W: R Multiple — realized P&L in units of initial risk
         ws.cell(row=r, column=23, value=f'=IF(OR(O{r}="",V{r}=""),"",R{r}/V{r})')
-        ws.cell(row=r, column=23).number_format = R_FORMAT
+        # X: Exit R — how far this exit sat from entry, in per-share risk units
+        # (what the move was worth, regardless of how much size was sold there)
+        ws.cell(row=r, column=24, value=f'=IF(OR(O{r}="",V{r}=""),"",(O{r}-C{r})/(C{r}-U{r}))')
+        # Y: Trade R — the whole entry's R (sum of its rows' W), on the entry's first
+        # row only and only once every share is closed; the Dashboard's R stats read
+        # this so a trade scaled out in pieces counts once
+        grp = f'($A$2:$A${n}=A{r})*($B$2:$B${n}=B{r})*($E$2:$E${n}=E{r})'
+        first = f'($A$2:$A{r}=A{r})*($B$2:$B{r}=B{r})*($E$2:$E{r}=E{r})'
+        ws.cell(row=r, column=25,
+                value=f'=IF(OR(V{r}="",SUMPRODUCT({first})>1,'
+                      f'SUMPRODUCT({grp}*($O$2:$O${n}=""))>0),"",'
+                      f'SUMPRODUCT({grp},$W$2:$W${n}))')
+        for col in (23, 24, 25):
+            ws.cell(row=r, column=col).number_format = R_FORMAT
 
     for r in range(2, n + 1):
         for col in (3, 8, 9, 15, 16, 18, 21, 22):
@@ -159,9 +177,11 @@ def build_trade_log_sheet(wb, trades: list[Trade], entries: dict[str, dict]) -> 
         "A": 11, "B": 8, "C": 10, "D": 7, "E": 14, "F": 6, "G": 12,
         "H": 9, "I": 12, "J": 18, "K": 50, "L": 5, "M": 28, "N": 14, "O": 10,
         "P": 14, "Q": 24, "R": 11, "S": 12, "T": 10,
-        "U": 10, "V": 11, "W": 12,
+        "U": 10, "V": 11, "W": 12, "X": 10, "Y": 11,
     }
-    apply_dark_theme(ws, num_cols=23, data_end=n, col_widths=col_widths)
+    apply_dark_theme(ws, num_cols=25, data_end=n, col_widths=col_widths)
+    # W (per-piece R) only feeds Trade R and Total R; Exit R / Trade R are what's read
+    ws.column_dimensions["W"].hidden = True
 
     # Strategy column (J): dropdown + pill conditional formatting
     if n >= 2:
@@ -208,20 +228,22 @@ def build_trade_log_sheet(wb, trades: list[Trade], entries: dict[str, dict]) -> 
             )
 
     if n >= 2:
-        add_pnl_conditional_formatting(ws, "W", 2, n)
-        # Big winners (2R+) get a highlighted pill; stop-overruns (worse than -1.2R) get flagged
-        ws.conditional_formatting.add(
-            f"W2:W{n}",
-            FormulaRule(formula=['AND(ISNUMBER($W2),$W2>=2)'],
-                        fill=cf_fill("0F3D33"),
-                        font=Font(name="Consolas", size=11, color=COLOR_GREEN, bold=True)),
-        )
-        ws.conditional_formatting.add(
-            f"W2:W{n}",
-            FormulaRule(formula=['AND(ISNUMBER($W2),$W2<-1.2)'],
-                        fill=cf_fill("4A1414"),
-                        font=Font(name="Consolas", size=11, color=COLOR_RED, bold=True)),
-        )
+        add_pnl_conditional_formatting(ws, "X", 2, n)
+        for col in ("W", "Y"):
+            add_pnl_conditional_formatting(ws, col, 2, n)
+            # Big winners (2R+) get a highlighted pill; stop-overruns (worse than -1.2R) get flagged
+            ws.conditional_formatting.add(
+                f"{col}2:{col}{n}",
+                FormulaRule(formula=[f'AND(ISNUMBER(${col}2),${col}2>=2)'],
+                            fill=cf_fill("0F3D33"),
+                            font=Font(name="Consolas", size=11, color=COLOR_GREEN, bold=True)),
+            )
+            ws.conditional_formatting.add(
+                f"{col}2:{col}{n}",
+                FormulaRule(formula=[f'AND(ISNUMBER(${col}2),${col}2<-1.2)'],
+                            fill=cf_fill("4A1414"),
+                            font=Font(name="Consolas", size=11, color=COLOR_RED, bold=True)),
+            )
         # Init SL on the wrong side of entry (no valid 1R) → amber
         ws.conditional_formatting.add(
             f"U2:U{n}",
