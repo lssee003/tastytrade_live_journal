@@ -1,7 +1,7 @@
 """Workbook assembly and saving."""
 
 import logging
-import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -12,7 +12,7 @@ from app import gamify, metrics, store
 from app.journal import extract_open_symbols
 from app.models import Snapshot
 from app.platform import close_excel_workbook, reopen_in_excel, save_excel_workbook
-from app.settings import LIVE_JOURNAL_FILE
+from app.settings import DATA_DIR, LIVE_JOURNAL_FILE
 from app.sheets import (
     build_trade_log_sheet,
     build_positions_sheet,
@@ -120,16 +120,18 @@ def _read_calc_inputs(previous: openpyxl.Workbook | None) -> dict:
 def _save(wb, path: Path):
     """Save workbook; exits if the file is locked.
 
-    Writes to a sibling .tmp file first, then atomically renames it into place.
-    This prevents OneDrive from creating conflict copies when it detects a
-    mid-write partial file in the watched sync folder.
+    Builds the file in data/ (outside the OneDrive folder), then copies its
+    bytes over the existing workbook. Overwriting in place keeps the same file,
+    so OneDrive sees one modification instead of a delete + create, which is
+    what triggered its "deleted files are removed everywhere" notice.
     """
-    tmp_path = path.with_suffix(".tmp")
+    tmp_path = DATA_DIR / f"{path.stem}.building.xlsx"
     try:
         wb.save(str(tmp_path))
-        os.replace(tmp_path, path)  # atomic swap; OneDrive sees one clean event
+        shutil.copyfile(tmp_path, path)
         log.info("Created %s", path)
     except PermissionError:
         log.error("%s is open in another application. Close it and retry.", path)
-        tmp_path.unlink(missing_ok=True)
         sys.exit(1)
+    finally:
+        tmp_path.unlink(missing_ok=True)
