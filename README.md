@@ -100,16 +100,33 @@ python main.py --rebuild
 
 Deletes the existing workbook first, then regenerates it from scratch. Journal entries live in `data/`, so nothing is lost. Use this if anything looks off.
 
-### Auto-refresh with launchd (macOS)
-
-`com.tastytrade.journal-refresh.plist` runs a refresh every 15 minutes across US market hours (times are in SGT). Edit the paths in it, then:
+### Live streaming (macOS, launchd)
 
 ```bash
-cp com.tastytrade.journal-refresh.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tastytrade.journal-refresh.plist
+python main.py --stream            # stay connected; refresh as orders fill
+python main.py --stream --dry-run  # just log order events, never refresh
 ```
 
-After changing the plist, `launchctl bootout gui/$(id -u)/com.tastytrade.journal-refresh` first, then bootstrap again.
+The listener holds one WebSocket open to tastytrade's account streamer, so nothing is polled. tastytrade pushes an event when one of your orders changes:
+
+- **an order fills** (partly or fully, including a triggered stop): full refresh, then the journaling card for the trade. A burst of events is collapsed into one refresh after 10 s.
+- **a stop order is placed, moved or removed**: live stops are re-read and the workbook is rebuilt only if a stop actually changed.
+
+Every connect and reconnect runs a catch-up refresh, since missed events aren't replayed. A heartbeat every 30 s keeps the connection open, renews the login token, and notices when the Mac has slept so it reconnects straight away. Drops are retried with backoff (5 s doubling to 5 min).
+
+Two launchd jobs (edit the paths in them, then install both):
+
+- `com.tastytrade.journal-stream.plist`: runs `main.py --stream` at login and restarts it if it exits.
+- `com.tastytrade.journal-refresh.plist`: one daily safety-net refresh at 05:15 SGT, after the US close.
+
+```bash
+for job in stream refresh; do
+  cp com.tastytrade.journal-$job.plist ~/Library/LaunchAgents/
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tastytrade.journal-$job.plist
+done
+```
+
+After changing a plist, `launchctl bootout gui/$(id -u)/com.tastytrade.journal-<job>` first, then bootstrap again. While the Mac sleeps there are no live updates; it catches up on wake.
 
 ### Journal your trades
 
@@ -133,12 +150,14 @@ Uses the tastytrade sandbox/certification environment instead of production.
 
 ```
 tastytrade_live_journal/
-├── main.py                 # CLI entry point: refresh or journal
+├── main.py                 # CLI entry point: refresh, stream or journal
 ├── get_token.py            # One-time OAuth helper
 ├── app/
 │   ├── settings.py         # Config loading, auth, paths, logging
 │   ├── models.py           # Trade and Snapshot dataclasses, trade keys
 │   ├── api.py              # tastytrade API + yfinance fetching
+│   ├── refresh.py          # Refresh pipeline: API → snapshot → workbook → prompt
+│   ├── stream.py           # Live listener: refresh on fills / stop changes
 │   ├── journal.py          # FIFO matching of fills into Trades
 │   ├── store.py            # Journal entries + snapshot as JSON, Excel-edit sync
 │   ├── metrics.py          # Performance math (Sharpe, Sortino, drawdown, streaks…)

@@ -15,154 +15,19 @@
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>
 
-    <!-- Every 15 min during US market hours in SGT (UTC+8):
-         EDT (Mar-Nov): 9:30 PM - 4:00 AM SGT
-         EST (Nov-Mar): 10:30 PM - 5:00 AM SGT
-         Combined window: 21:30 - 05:00 SGT -->
+    <!-- Daily safety net behind the streaming listener (journal-stream.plist):
+         one full refresh after the US close. 05:15 SGT (UTC+8) is after both
+         the EDT (04:00) and EST (05:00) close. No RunAtLoad: the listener
+         already does a catch-up refresh when it connects at login. -->
     <key>StartCalendarInterval</key>
-    <array>
-        <!-- 21:30 - 21:45 -->
-        <dict>
-            <key>Hour</key><integer>21</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>21</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 22:00 - 22:45 -->
-        <dict>
-            <key>Hour</key><integer>22</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>22</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>22</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>22</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 23:00 - 23:45 -->
-        <dict>
-            <key>Hour</key><integer>23</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>23</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>23</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>23</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 00:00 - 00:45 -->
-        <dict>
-            <key>Hour</key><integer>0</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>0</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>0</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>0</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 01:00 - 01:45 -->
-        <dict>
-            <key>Hour</key><integer>1</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>1</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>1</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>1</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 02:00 - 02:45 -->
-        <dict>
-            <key>Hour</key><integer>2</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>2</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>2</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>2</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 03:00 - 03:45 -->
-        <dict>
-            <key>Hour</key><integer>3</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>3</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>3</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>3</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 04:00 - 04:45 -->
-        <dict>
-            <key>Hour</key><integer>4</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>4</integer>
-            <key>Minute</key><integer>15</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>4</integer>
-            <key>Minute</key><integer>30</integer>
-        </dict>
-        <dict>
-            <key>Hour</key><integer>4</integer>
-            <key>Minute</key><integer>45</integer>
-        </dict>
-        <!-- 05:00 (EST market close) -->
-        <dict>
-            <key>Hour</key><integer>5</integer>
-            <key>Minute</key><integer>0</integer>
-        </dict>
-    </array>
-
-    <key>RunAtLoad</key>
-    <true/>
+    <dict>
+        <key>Hour</key><integer>5</integer>
+        <key>Minute</key><integer>15</integer>
+    </dict>
 
     <!-- App logs go to logs/journal.log; this only catches crashes and stray prints -->
     <key>StandardOutPath</key>
     <string>__PROJECT_DIR__/logs/launchd.log</string>
-
     <key>StandardErrorPath</key>
     <string>__PROJECT_DIR__/logs/launchd.log</string>
 </dict>
