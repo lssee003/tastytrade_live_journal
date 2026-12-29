@@ -3,10 +3,11 @@
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from app.theme import TEXT_HEADER, apply_dark_theme, add_pnl_conditional_formatting
+from app.theme import TEXT_HEADER, TEXT_MUTED, apply_dark_theme, add_pnl_conditional_formatting, format_as_of
 
 
-def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None, stop_orders: dict = None):
+def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None,
+                          stop_orders: dict = None, prices_as_of: str | None = None):
     """Build the Positions sheet. n = last Trade_Log data row."""
     ws = wb.create_sheet("Positions")
     stop_orders = stop_orders or {}
@@ -77,3 +78,8 @@ def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict
 
     for cl in ("G", "I", "J", "L"):
         add_pnl_conditional_formatting(ws, cl, 2, tr)
+
+    # Prices are a snapshot from the last full refresh, not live quotes
+    stamp = ws.cell(row=tr + 2, column=1,
+                    value=f"Prices as of {format_as_of(prices_as_of)}  ·  updated on fills, reconnects and 05:15 daily")
+    stamp.font = Font(name="Consolas", size=9, color=TEXT_MUTED, italic=True)

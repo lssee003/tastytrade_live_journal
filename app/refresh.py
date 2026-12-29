@@ -74,6 +74,14 @@ async def refresh_stops(session, config: dict):
     await asyncio.to_thread(_rebuild, snap)
 
 
+def retry_workbook() -> bool:
+    """Make a workbook update OneDrive blocked earlier. Returns whether it's still pending."""
+    if store.workbook_pending() and (snap := store.load_snapshot()):
+        log.info("Retrying the blocked workbook update")
+        create_live_journal(snap)
+    return store.workbook_pending()
+
+
 def _rebuild(snap: Snapshot):
     store.save_snapshot(snap)
     create_live_journal(snap)

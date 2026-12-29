@@ -48,24 +48,33 @@ async def fetch_portfolio_data(session, account_number: str, start_date: str | N
     }
 
 
-async def fetch_stop_orders(session, account) -> dict[str, float]:
-    """Live stop/stop-limit orders as {underlying_symbol: stop_price}.
+STOP_TYPES = {"Stop", "Stop Limit"}
+# Placed outside market hours, a stop waits as "Received" until the open.
+WORKING = {"Received", "Routed", "In Flight", "Live", "Replace Requested"}
 
+
+async def fetch_stop_orders(session, account) -> dict[str, float]:
+    """Working stop-losses as {underlying_symbol: stop_price}.
+
+    Only stop/stop-limit orders that close a position count: a buy stop placed
+    to enter or add on a breakout isn't a stop-loss.
+
+    Reads the raw response: account.get_live_orders() validates every order, so
+    one value the SDK doesn't know (e.g. an "Ext Overnight" entry) hides every stop.
     Keeps the highest stop when a symbol has several. Never raises: on an API
     error it logs and returns {}.
     """
-    from tastytrade.order import OrderType
-
     stop_orders = {}
     try:
-        live_orders = await account.get_live_orders(session)
-        stop_types = {OrderType.STOP, OrderType.STOP_LIMIT}
-        for order in live_orders:
-            if order.order_type not in stop_types or order.status.value != "Live":
+        data = await session._get(f"/accounts/{account.account_number}/orders/live")
+        for order in data["items"]:
+            if order.get("order-type") not in STOP_TYPES or order.get("status") not in WORKING:
                 continue
-            sym = order.underlying_symbol
-            # Stop price is in stop_trigger (string), not price
-            raw = order.stop_trigger or order.price
+            if any(leg["action"].endswith("to Open") for leg in order["legs"]):
+                continue
+            sym = order["underlying-symbol"]
+            # Stop price is in stop-trigger (string), not price
+            raw = order.get("stop-trigger") or order.get("price")
             if raw is None:
                 continue
             price = float(raw)

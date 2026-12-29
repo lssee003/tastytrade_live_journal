@@ -114,6 +114,8 @@ The listener holds one WebSocket open to tastytrade's account streamer, so nothi
 
 Every connect and reconnect runs a catch-up refresh, since missed events aren't replayed. A heartbeat every 30 s keeps the connection open, renews the login token, and notices when the Mac has slept so it reconnects straight away. Drops are retried with backoff (5 s doubling to 5 min).
 
+If tastytrade rejects the login (token revoked), a notification appears straight away and then once a day until it's fixed. Run `python get_token.py`; the listener picks up the new token within seconds, no restart needed.
+
 Two launchd jobs (edit the paths in them, then install both):
 
 - `com.tastytrade.journal-stream.plist`: runs `main.py --stream` at login and restarts it if it exits.
@@ -157,6 +159,7 @@ tastytrade_live_journal/
 │   ├── models.py           # Trade and Snapshot dataclasses, trade keys
 │   ├── api.py              # tastytrade API + yfinance fetching
 │   ├── refresh.py          # Refresh pipeline: API → snapshot → workbook → prompt
+│   ├── notify.py           # macOS notification banners
 │   ├── stream.py           # Live listener: refresh on fills / stop changes
 │   ├── journal.py          # FIFO matching of fills into Trades
 │   ├── store.py            # Journal entries + snapshot as JSON, Excel-edit sync

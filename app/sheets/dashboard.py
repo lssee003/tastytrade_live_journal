@@ -30,7 +30,7 @@ from app.sheets.trade_log import R_FORMAT, STRATEGIES
 from app.theme import (
     BG_HEADER, BORDER_COLOR, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN, COLOR_ORANGE,
     COLOR_PURPLE, COLOR_RED, FILL_ALT, FILL_HEADER, FILL_PRIMARY, TEXT_HEADER,
-    TEXT_MUTED, TEXT_PRIMARY, chart_text, fit_to_page, place_chart, style_dark_chart,
+    TEXT_MUTED, TEXT_PRIMARY, chart_text, fit_to_page, format_as_of, place_chart, style_dark_chart,
 )
 
 # ─── Layout Constants ────────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ def _merge(ws, row, c1, c2, value=None):
 
 # ─── Header ──────────────────────────────────────────────────────────────────
 
-def _write_title(ws, activity, start_date):
+def _write_title(ws, activity, start_date, prices_as_of):
     ws.row_dimensions[1].height = 10
     title = _merge(ws, 2, 2, 9, "TASTYTRADE LIVE JOURNAL")
     title.font = _font(TEXT_HEADER, 20, bold=True)
@@ -96,7 +96,7 @@ def _write_title(ws, activity, start_date):
     day.alignment = Alignment(horizontal="right", vertical="center")
 
     sub = _merge(ws, 3, 2, _LAST_COL,
-                 f"Updated {datetime.now().strftime('%a %d %b %Y  %H:%M')}  ·  "
+                 f"Prices as of {format_as_of(prices_as_of)}  ·  "
                  "realized P&L basis  ·  R = P&L ÷ initial risk (Trade_Log Init SL), "
                  "partial exits combined per trade")
     sub.font = _font(TEXT_MUTED, 9, italic=True)
@@ -562,7 +562,7 @@ def build_dashboard_sheet(wb, trades: list[Trade], account_data: dict, n: int,
     activity = metrics.activity(trades, start_date)
     streak_data = metrics.streaks(trades)
 
-    _write_title(ws, activity, start_date)
+    _write_title(ws, activity, start_date, account_data.get("fetched_at"))
     _write_kpi_cards(ws, _kpi_cards(k, account_data, ratios, n))
 
     _write_section(ws, 10, "EQUITY  ·  R DISTRIBUTION")

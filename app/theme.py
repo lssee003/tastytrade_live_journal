@@ -1,5 +1,7 @@
 """Bloomberg Terminal dark theme constants and styling helpers."""
 
+from datetime import datetime
+
 from openpyxl.chart.axis import ChartLines
 from openpyxl.chart.shapes import GraphicalProperties
 from openpyxl.chart.text import RichText, Text
@@ -54,6 +56,16 @@ THIN_BORDER = Border(
 def cf_fill(hex_color: str) -> PatternFill:
     """Solid fill for conditional formats — Excel reads bgColor there, so set both."""
     return PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
+
+
+def format_as_of(fetched_at: str | None) -> str:
+    """'2026-12-22T16:00:05' → 'Tue 22 Dec 2026  16:00' (raw text if unparseable)."""
+    if not fetched_at:
+        return "unknown"
+    try:
+        return datetime.fromisoformat(fetched_at).strftime("%a %d %b %Y  %H:%M")
+    except ValueError:
+        return fetched_at
 
 
 def apply_dark_theme(ws, header_row=1, data_start=2, data_end=None, num_cols=None,

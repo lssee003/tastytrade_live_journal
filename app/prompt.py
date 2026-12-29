@@ -15,9 +15,9 @@ import signal
 import subprocess
 import sys
 from datetime import date as dt_date, timedelta
-from pathlib import Path
 
 from app import gamify, store
+from app.notify import notify
 from app.settings import DATA_DIR, LOG_DIR, ROOT
 
 log = logging.getLogger("journal")
@@ -120,21 +120,33 @@ def _find_unjournaled(ignore_snooze: bool = False) -> tuple[list[dict], dict]:
 
 # ─── Saving ──────────────────────────────────────────────────────────────────
 
-def _save_cards(cards: list[tuple[str, dict]]):
-    """Store saved cards, then rebuild the workbook from the last snapshot so
-    they show up in Excel straight away."""
-    if not cards:
-        return
+def _save_card(key: str, data: dict):
+    """Write one card to journal.json. Called the moment Save is clicked, so an
+    entry never depends on the window closing cleanly."""
     with store.locked():
         entries = store.load_entries()
-        store.apply_cards(entries, cards)
+        store.apply_cards(entries, [(key, data)])
         store.save_entries(entries)
-    log.info("Saved %d journal entr%s", len(cards), "y" if len(cards) == 1 else "ies")
+    log.info("Journaled %s", key)
 
+
+def _rebuild_workbook():
+    """Entry point of the detached rebuild (python -m app.prompt --rebuild)."""
     from app.excel import create_live_journal
     snap = store.load_snapshot()
     if snap:
         create_live_journal(snap)
+
+
+def _spawn(*args: str):
+    """Run `python -m app.prompt [args]` detached from this process."""
+    subprocess.Popen(
+        [sys.executable, "-m", "app.prompt", *args],
+        cwd=str(ROOT),
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def detect_stop(ticker: str) -> float | None:
@@ -162,24 +174,31 @@ def detect_stop(ticker: str) -> float | None:
 
 # ─── The form ────────────────────────────────────────────────────────────────
 
-def _run_form(trades: list[dict], context: dict) -> tuple[list, list, dict | None]:
-    """Show the journaling window. Returns (saved entries, skipped keys, summary)."""
+def _journal(trades: list[dict], context: dict):
+    """Show the journaling window, then rebuild the workbook if anything was saved.
+
+    The rebuild waits on Excel and OneDrive for a minute or more; doing it here
+    would keep the (already closed) window's process alive, and macOS leaves a
+    dead always-on-top window on screen until that process exits.
+    """
     try:
         from app.prompt_ui import JournalWindow
     except ImportError:
         log.warning("tkinter not available — skipping prompt")
-        return [], [], None
-    window = JournalWindow(trades, context)
-    window.run()
-    return window.saved, window.skipped, window.summary
+        return
+    saved = []
 
+    def save(key: str, data: dict):
+        _save_card(key, data)
+        saved.append(key)
 
-def _journal(trades: list[dict], context: dict):
-    saved, skipped, _ = _run_form(trades, context)
-    _snooze(skipped)
-    for key, data in saved:
-        log.info("Journaled %s", key)
-    _save_cards(saved)
+    window = JournalWindow(trades, context, on_save=save)
+    try:
+        window.run()
+        _snooze(window.skipped)
+    finally:
+        if saved:
+            _spawn("--rebuild")
 
 
 def _run_queue():
@@ -220,38 +239,15 @@ def journal_backlog():
     _journal_with_pid(trades, context)
 
 
-_NOTIFIER_APP = Path.home() / "Applications" / "Trade Journal.app"  # sh assets/build_notifier.sh
-_NOTIFY_FILE = LOG_DIR / "notify.txt"                              # read (then deleted) by the app
-
-
-def _notify(title: str, subtitle: str, message: str, sound: str = "Glass"):
-    """Show a macOS notification banner.
-
-    Goes through the Trade Journal notifier app so the banner carries its icon;
-    falls back to plain osascript (Script Editor icon) if the app isn't built.
-    """
-    try:
-        if _NOTIFIER_APP.exists():
-            LOG_DIR.mkdir(exist_ok=True)
-            _NOTIFY_FILE.write_text("\n".join([title, subtitle, message, sound]))
-            subprocess.run(["open", "-g", str(_NOTIFIER_APP)], capture_output=True, timeout=5)
-        else:
-            script = (f'display notification "{message}" with title "{title}" '
-                      f'subtitle "{subtitle}" sound name "{sound}"')
-            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
-    except Exception:
-        pass
-
-
 def _notify_backlog(count: int):
     """The 'trades waiting' banner, with streak + level as the hook."""
     stats = gamify.load_stats()
     lvl = gamify.level_for(stats["xp"])
     run = gamify.streak(stats)
     hook = f"🔥 {run}-trade streak on the line" if run else "⚡ Start a streak"
-    _notify(f"📈 {count} trade{'s' if count != 1 else ''} to journal",
-            f"Lv {lvl['level']} {lvl['title']} · {stats['xp']} XP",
-            f"{hook} — losers pay double XP 💰")
+    notify(f"📈 {count} trade{'s' if count != 1 else ''} to journal",
+           f"Lv {lvl['level']} {lvl['title']} · {stats['xp']} XP",
+           f"{hook} — losers pay double XP 💰")
 
 
 def prompt_new_trades():
@@ -270,17 +266,14 @@ def prompt_new_trades():
 
     log.info("%d trade(s) need journaling — spawning prompt", len(trades))
     _notify_backlog(len(trades))
-    subprocess.Popen(
-        [sys.executable, "-m", "app.prompt"],
-        cwd=str(ROOT),
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    _spawn()
 
 
 # ── Allow running as a standalone module: python -m app.prompt ────────────
 if __name__ == "__main__":
     from app.settings import setup_logging
     setup_logging()
-    _run_queue()
+    if "--rebuild" in sys.argv[1:]:
+        _rebuild_workbook()
+    else:
+        _run_queue()

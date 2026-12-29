@@ -4,6 +4,7 @@ Plain tk widgets are used throughout (macOS ignores bg colours on tk.Button,
 so buttons are clickable Labels). All visuals follow the Bloomberg-dark theme.
 """
 
+import logging
 import signal
 import threading
 import tkinter as tk
@@ -16,6 +17,8 @@ from app.theme import (
     BG_ALT, BG_HEADER, BG_PRIMARY, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN,
     COLOR_ORANGE, COLOR_PURPLE, COLOR_RED, TEXT_HEADER, TEXT_MUTED, TEXT_PRIMARY,
 )
+
+log = logging.getLogger("journal")
 
 BG, BG2, BG3 = f"#{BG_PRIMARY}", f"#{BG_ALT}", f"#{BG_HEADER}"
 FG, FG_HI, FG_MUTED = f"#{TEXT_PRIMARY}", f"#{TEXT_HEADER}", f"#{TEXT_MUTED}"
@@ -50,14 +53,15 @@ class _Clickable(tk.Label):
 
 
 class JournalWindow:
-    """Walks through `trades`, collecting entries. Results are left on
-    .saved ([(key, data)]), .skipped ([key]) and .summary after run()."""
+    """Walks through `trades`, collecting entries. Each is handed to
+    on_save(key, data) as soon as Save is clicked; .skipped ([key]) and
+    .summary are left after run()."""
 
-    def __init__(self, trades: list[dict], context: dict):
+    def __init__(self, trades: list[dict], context: dict, on_save):
         self.trades = trades
+        self.on_save = on_save
         self.nlv = context.get("nlv")
         self.tags = context.get("tags", [])
-        self.saved: list[tuple[str, dict]] = []
         self.skipped: list[str] = []
         self.cards: list[dict] = []
         self.summary = None
@@ -69,11 +73,15 @@ class JournalWindow:
         self.root = tk.Tk()
         self.root.title("Trade Journal")
         self.root.configure(bg=BG)
-        self.root.resizable(False, False)
+        self.root.resizable(False, True)
+        self.root.minsize(_WIDTH, 420)
         self.root.attributes("-topmost", True)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Command-Return>", lambda e: self._save())
         self.root.bind("<Escape>", lambda e: self._skip())
+        self.root.bind_all("<MouseWheel>", self._on_wheel)
+        self.root.bind_all("<FocusIn>", self._reveal)
+        self.canvas = None  # the current card's scroll area
 
         f = _mono()
         self.f_huge = (f, 28, "bold")
@@ -115,6 +123,13 @@ class JournalWindow:
         if self.summary is None:
             self.skipped.extend(t["key"] for t in self.trades[self.index:])
             self._finish(show=False)
+        self._close()
+
+    def _close(self):
+        """Hide the window before destroying it, so it vanishes at once."""
+        self.root.attributes("-topmost", False)
+        self.root.withdraw()
+        self.root.update()
         self.root.destroy()
 
     # ── top bar: level, XP bar, streak ──
@@ -163,8 +178,7 @@ class JournalWindow:
                          "#3A2A10", GOLD)
 
         self._footer()  # packed before the form so it always keeps its space
-        form = tk.Frame(self.body, bg=BG, padx=18)
-        form.pack(fill="both", expand=True, pady=(0, 16))
+        form = self._scroll_area()
         self.xp_chips: dict[str, tk.Label] = {}
         self._strategy_section(form)
         self._stars_section(form)
@@ -178,10 +192,52 @@ class JournalWindow:
         self.was_full = None  # None until the first draw, so an already-full card doesn't shine
         self._update_live()
 
+    def _scroll_area(self) -> tk.Frame:
+        """The form's frame, inside a canvas that scrolls when the window is too
+        short for it, so every field stays reachable on any screen."""
+        holder = tk.Frame(self.body, bg=BG)
+        holder.pack(fill="both", expand=True, pady=(0, 16))
+        canvas = tk.Canvas(holder, bg=BG, highlightthickness=0, yscrollincrement=12)
+        canvas.pack(side="left", fill="both", expand=True)
+        bar = tk.Scrollbar(holder, command=canvas.yview)
+        form = tk.Frame(canvas, bg=BG, padx=18)
+        item = canvas.create_window(0, 0, anchor="nw", window=form)
+
+        def scrolled(lo, hi):
+            bar.set(lo, hi)
+            if float(lo) <= 0 and float(hi) >= 1:
+                bar.pack_forget()
+            elif not bar.winfo_manager():
+                bar.pack(side="right", fill="y", before=canvas)
+
+        canvas.configure(yscrollcommand=scrolled)
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+        form.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        self.canvas, self.form = canvas, form
+        return form
+
+    def _on_wheel(self, event):
+        if self.canvas and self.canvas.winfo_exists() and self.canvas.yview() != (0.0, 1.0):
+            self.canvas.yview_scroll(-event.delta, "units")
+
+    def _reveal(self, event):
+        """Scroll a field reached with Tab into view."""
+        w = event.widget
+        if not (self.canvas and self.canvas.winfo_exists()
+                and str(w).startswith(f"{self.form}.")):
+            return
+        top = w.winfo_rooty() - self.form.winfo_rooty()
+        view, total = self.canvas.winfo_height(), self.form.winfo_height()
+        seen = self.canvas.canvasy(0)
+        if top < seen or top + w.winfo_height() > seen + view:
+            self.canvas.yview_moveto(max(top - 40, 0) / total)
+
     def _fit_height(self):
-        """Size the window to this card's content (closed trades have an AAR box)."""
+        """Size the window to this card's content, up to what the screen can show."""
         self.root.update_idletasks()
-        h = min(max(self.root.winfo_reqheight(), 640), self.root.winfo_screenheight() - 90)
+        self.canvas.configure(height=self.form.winfo_reqheight())
+        self.root.update_idletasks()
+        h = min(max(self.root.winfo_reqheight(), 640), self.root.maxsize()[1])
         self.root.geometry(f"{_WIDTH}x{h}")
 
     def _stepper(self):
@@ -518,7 +574,12 @@ class JournalWindow:
             "notes": self.notes.get().strip() or None,
             "aar": self.aar.get("1.0", "end-1c").strip() if self.is_closed else None,
         }
-        self.saved.append((self.t["key"], data))
+        try:
+            self.on_save(self.t["key"], data)
+        except Exception:
+            log.exception("Could not save %s", self.t["key"])
+            self._flash("NOT SAVED — try again", RED)   # the card stays as typed
+            return
         self.cards.append({"xp": score["xp"], "full": score["full"], "is_loss": self.is_loss,
                            "has_sl": "sl" in filled, "has_aar": "aar" in filled})
         self.session_xp += score["xp"]
@@ -597,9 +658,9 @@ class JournalWindow:
 
         tk.Label(box, text="The journal only works if it holds every trade.\nNo resets. Just reps.",
                  font=self.f_small, bg=BG, fg=FG_MUTED, justify="center").pack(pady=(24, 0))
-        _Clickable(box, "Done", self.root.destroy, bg=BLUE, fg=BG, hover_bg="#6DAFE6",
+        _Clickable(box, "Done", self._close, bg=BLUE, fg=BG, hover_bg="#6DAFE6",
                    font=self.f_mid, padx=30, pady=8).pack(pady=(20, 0))
-        self.root.bind("<Return>", lambda e: self.root.destroy())
+        self.root.bind("<Return>", lambda e: self._close())
 
     def _summary_line(self, parent, text, color, big=False):
         tk.Label(parent, text=text, font=self.f_mid if big else self.f_body, bg=BG,
