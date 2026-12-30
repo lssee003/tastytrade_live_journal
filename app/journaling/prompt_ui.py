@@ -10,10 +10,10 @@ import threading
 import tkinter as tk
 import tkinter.font as tkfont
 
-from app import gamify
-from app.meter_fx import QualityMeter
-from app.sheets.trade_log import STRATEGIES
-from app.theme import (
+from app.journaling import gamify
+from app.journaling.meter_fx import QualityMeter
+from app.workbook.sheets.trade_log import STRATEGIES
+from app.workbook.theme import (
     BG_ALT, BG_HEADER, BG_PRIMARY, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN,
     COLOR_ORANGE, COLOR_PURPLE, COLOR_RED, TEXT_HEADER, TEXT_MUTED, TEXT_PRIMARY,
 )
@@ -539,7 +539,7 @@ class JournalWindow:
         trade = self.t
 
         def work():
-            from app.prompt import detect_stop
+            from app.journaling.prompt import detect_stop
             price = detect_stop(trade["ticker"])
             self.root.after(0, done, price)
 

@@ -14,7 +14,7 @@ for job in stream refresh; do
   if [ "$1" = uninstall ]; then
     rm -f "$AGENTS/$label.plist"; echo "removed $label"; continue
   fi
-  sed "s|__PROJECT_DIR__|$ROOT|g" "$ROOT/$label.plist" > "$AGENTS/$label.plist"
+  sed "s|__PROJECT_DIR__|$ROOT|g" "$ROOT/launchd/$label.plist" > "$AGENTS/$label.plist"
   # bootout finishes in the background, so give the old job a moment to go
   launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist" 2>/dev/null ||
     { sleep 3; launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist"; }

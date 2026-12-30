@@ -3,9 +3,9 @@
 import subprocess
 from pathlib import Path
 
-from app.settings import LOG_DIR
+from app.core.settings import LOG_DIR
 
-_NOTIFIER_APP = Path.home() / "Applications" / "Trade Journal.app"  # sh assets/build_notifier.sh
+_NOTIFIER_APP = Path.home() / "Applications" / "Trade Journal.app"  # sh scripts/build_notifier.sh
 _NOTIFY_FILE = LOG_DIR / "notify.txt"                              # read (then deleted) by the app
 
 

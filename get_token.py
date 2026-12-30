@@ -14,7 +14,7 @@ from urllib.parse import urlencode, urlparse, parse_qs
 
 import requests
 
-from app.settings import CONFIG_FILE
+from app.core.settings import CONFIG_FILE
 
 AUTH_URL = "https://my.tastytrade.com/auth.html"
 TOKEN_URL = "https://api.tastyworks.com/oauth/token"
@@ -32,9 +32,13 @@ def save_config(config):
 
 
 def main():
+    if not CONFIG_FILE.exists():
+        sys.exit("No config yet. Run: cp config/config.example.json config/config.json")
     config = load_config()
-    client_id = config["client_id"]
-    client_secret = config["client_secret"]
+    client_id = config.get("client_id")
+    client_secret = config.get("client_secret")
+    if any(not v or v.startswith("YOUR_") for v in (client_id, client_secret)):
+        sys.exit("Fill in client_id and client_secret in config/config.json first")
     redirect_uri = "http://localhost:8000/"
 
     state = secrets.token_urlsafe(32)

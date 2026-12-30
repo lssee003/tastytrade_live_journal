@@ -8,7 +8,7 @@ import sys
 
 import httpx
 
-from app.settings import LIVE_JOURNAL_FILE, load_config, create_session, setup_logging
+from app.core.settings import LIVE_JOURNAL_FILE, load_config, create_session, setup_logging
 
 log = logging.getLogger("journal")
 
@@ -50,10 +50,10 @@ def main():
     setup_logging()
 
     if args.journal:
-        from app.prompt import journal_backlog
+        from app.journaling.prompt import journal_backlog
         journal_backlog()
     elif args.stream:
-        from app import stream
+        from app.broker import stream
         try:
             asyncio.run(stream.run(sandbox=args.sandbox, dry_run=args.dry_run))
         except KeyboardInterrupt:

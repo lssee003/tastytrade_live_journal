@@ -2,7 +2,7 @@
      aria-label="Jeff Sun's 3-stop playbook: Day 0 entry with three staggered stops, Day 3 consolidation to one breakeven stop, Day 4 onward trailing the 10-day MA.">
   <!-- Redesigned from the 3-stop flowchart in jeff-sun-complete-trading-guide.html.
        Landscape so it sits beside the Risk_Calc sheet at 100% zoom.
-       Render to PNG with assets/render.sh after editing. -->
+       Render to PNG with scripts/render_playbook.sh after editing. -->
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#6A6A70"/>

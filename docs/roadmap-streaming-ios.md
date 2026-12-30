@@ -1,6 +1,6 @@
 # Roadmap: Streaming, SQLite, and the iOS App
 
-_Written 2026-12-22. **Phase 1 done 2026-12-22** (`app/stream.py`, `app/refresh.py`, `main.py --stream`); Phases 2–4 not started._
+_Written 2026-12-22. **Phase 1 done 2026-12-22** (`app/broker/stream.py`, `app/refresh.py`, `main.py --stream`); Phases 2–4 not started._
 
 Goal: go from a scheduled poll + Excel workbook to a real-time journal you can
 use from your phone. A fill comes in, your phone buzzes, and you journal it in
@@ -38,7 +38,7 @@ The SDK supports both streams (tastytrade 12.0.2):
 > and keep-alive questions below: it sends the protocol's `heartbeat` action, which
 > renews the token first.
 
-**New `app/stream.py`, a service that's always running:**
+**New `app/broker/stream.py`, a service that's always running:**
 
 1. `create_session()` as today → `AlertStreamer(session)` → `subscribe_accounts()`.
 2. Listen for `PlacedOrder`:

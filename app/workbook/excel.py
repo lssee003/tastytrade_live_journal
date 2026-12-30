@@ -8,25 +8,27 @@ from pathlib import Path
 
 import openpyxl
 
-from app import gamify, metrics, store
-from app.journal import extract_open_symbols
-from app.models import Snapshot
-from app.platform import (
+from app.core import store
+from app.core.models import Snapshot
+from app.journaling import gamify
+from app.trades import metrics
+from app.trades.journal import extract_open_symbols
+from app.system.platform import (
     close_excel_workbook,
     excel_has_unsaved_changes,
     reopen_in_excel,
     save_excel_workbook,
     wait_for_cloud_sync,
 )
-from app.settings import DATA_DIR, LIVE_JOURNAL_FILE
-from app.sheets import (
+from app.core.settings import DATA_DIR, LIVE_JOURNAL_FILE
+from app.workbook.sheets import (
     build_trade_log_sheet,
     build_positions_sheet,
     build_dashboard_sheet,
     build_risk_calc_sheet,
 )
-from app.sheets.risk_calc import INPUT_LABELS
-from app.sheets.trade_log import read_entries
+from app.workbook.sheets.risk_calc import INPUT_LABELS
+from app.workbook.sheets.trade_log import read_entries
 
 log = logging.getLogger("journal")
 

@@ -24,10 +24,10 @@ from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from app import metrics
-from app.models import Trade
-from app.sheets.trade_log import R_FORMAT, STRATEGIES
-from app.theme import (
+from app.core.models import Trade
+from app.trades import metrics
+from app.workbook.sheets.trade_log import R_FORMAT, STRATEGIES
+from app.workbook.theme import (
     BG_HEADER, BORDER_COLOR, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN, COLOR_ORANGE,
     COLOR_PURPLE, COLOR_RED, FILL_ALT, FILL_HEADER, FILL_PRIMARY, TEXT_HEADER,
     TEXT_MUTED, TEXT_PRIMARY, chart_text, fit_to_page, format_as_of, place_chart, style_dark_chart,

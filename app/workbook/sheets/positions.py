@@ -3,7 +3,7 @@
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from app.theme import TEXT_HEADER, TEXT_MUTED, apply_dark_theme, add_pnl_conditional_formatting, format_as_of
+from app.workbook.theme import TEXT_HEADER, TEXT_MUTED, apply_dark_theme, add_pnl_conditional_formatting, format_as_of
 
 
 def build_positions_sheet(wb, open_symbols: list[str], n: int, market_data: dict = None,

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 log = logging.getLogger("journal")
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILE = ROOT / "config" / "config.json"
 DATA_DIR = ROOT / "data"   # journal entries, trade snapshot, XP stats, snoozes
 LOG_DIR = ROOT / "logs"    # journal.log + the notifier's transient handoff files
@@ -19,9 +19,10 @@ ET = ZoneInfo("America/New_York")
 def _journal_file() -> Path:
     """Workbook location from config.json's "journal_file", else the project root."""
     try:
-        return Path(json.loads(CONFIG_FILE.read_text())["journal_file"]).expanduser()
-    except (OSError, KeyError, ValueError):
-        return ROOT / "live_journal.xlsx"
+        name = json.loads(CONFIG_FILE.read_text()).get("journal_file")
+    except (OSError, ValueError):
+        name = None
+    return ROOT / Path(name or "live_journal.xlsx").expanduser()
 
 
 LIVE_JOURNAL_FILE = _journal_file()
@@ -50,13 +51,13 @@ def load_config() -> dict:
     """Read config/config.json and validate required fields."""
     if not CONFIG_FILE.exists():
         log.error("Config file not found: %s", CONFIG_FILE)
-        log.error("Create config/config.json with client_secret, refresh_token, account_number")
+        log.error("Run: cp config/config.example.json config/config.json, then fill it in")
         sys.exit(1)
     config = json.loads(CONFIG_FILE.read_text())
     required = ["client_secret", "refresh_token", "account_number"]
     missing = [k for k in required if not config.get(k) or str(config[k]).startswith("YOUR_")]
     if missing:
-        log.error("Missing or placeholder values in config: %s", ", ".join(missing))
+        log.error("Fill in config/config.json first. Missing: %s", ", ".join(missing))
         sys.exit(1)
     return config
 

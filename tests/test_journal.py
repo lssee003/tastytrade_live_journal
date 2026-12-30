@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
-from app.journal import build_trades, extract_open_symbols
+from app.trades.journal import build_trades, extract_open_symbols
 
 CEG_CALL = "CEG   260320C00370000"
 

@@ -3,8 +3,8 @@
 import unittest
 from datetime import date, datetime, timedelta
 
-from app import metrics
-from app.models import Trade
+from app.core.models import Trade
+from app.trades import metrics
 
 
 def closed(pnl, day, month=3):

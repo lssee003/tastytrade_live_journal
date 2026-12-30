@@ -24,7 +24,7 @@ The generated Excel file has 4 sheets:
 ### 1. Clone and install dependencies
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/lssee003/tastytrade_live_journal.git
 cd tastytrade_live_journal
 python -m venv .venv
 source .venv/bin/activate    # macOS/Linux
@@ -46,7 +46,7 @@ Then fill in your tastytrade API credentials:
 | `client_secret` | From your tastytrade API application (developer portal) |
 | `refresh_token` | Generated in step 3 below |
 | `account_number` | Your tastytrade account number (e.g. `5WX00000`) |
-| `start_date` | Only include trades from this date forward (optional, omit to include all) |
+| `start_date` | Only include trades from this date forward (optional, `""` to include all) |
 | `journal_file` | Where to write the workbook (optional, defaults to `live_journal.xlsx` in the project root) |
 
 > **This file contains secrets.** It is already in `.gitignore` and will never be committed.
@@ -109,8 +109,8 @@ If tastytrade rejects the login (token revoked), a notification appears straight
 
 Two launchd jobs, installed with `sh scripts/install_launchd.sh` (it fills in your project path; add `uninstall` to remove them):
 
-- `com.tastytrade.journal-stream.plist`: runs `main.py --stream` at login and restarts it if it exits.
-- `com.tastytrade.journal-refresh.plist`: one daily safety-net refresh at 05:15 local time. That is after the US close in Singapore; change the hour for your timezone.
+- `launchd/com.tastytrade.journal-stream.plist`: runs `main.py --stream` at login and restarts it if it exits.
+- `launchd/com.tastytrade.journal-refresh.plist`: one daily safety-net refresh at 05:15 local time. That is after the US close in Singapore; change the hour for your timezone.
 
 Re-run the script after changing a plist. While the Mac sleeps there are no live updates; it catches up on wake.
 
@@ -136,30 +136,40 @@ Uses the tastytrade sandbox/certification environment instead of production.
 
 ```
 tastytrade_live_journal/
-├── main.py                 # CLI entry point: refresh, stream or journal
-├── get_token.py            # One-time OAuth helper
+├── main.py                     # Start here: refresh, stream or journal
+├── get_token.py                # One-time tastytrade login
 ├── app/
-│   ├── settings.py         # Config loading, auth, paths, logging
-│   ├── models.py           # Trade and Snapshot dataclasses, trade keys
-│   ├── api.py              # tastytrade API + yfinance fetching
-│   ├── refresh.py          # Refresh pipeline: API → snapshot → workbook → prompt
-│   ├── notify.py           # macOS notification banners
-│   ├── stream.py           # Live listener: refresh on fills / stop changes
-│   ├── journal.py          # FIFO matching of fills into Trades
-│   ├── store.py            # Journal entries + snapshot as JSON, Excel-edit sync
-│   ├── metrics.py          # Performance math (Sharpe, Sortino, drawdown, streaks…)
-│   ├── gamify.py           # Journal XP, levels, badges, streak
-│   ├── prompt.py           # Queues unjournaled trades, saves cards
-│   ├── prompt_ui.py        # The tkinter journaling window
-│   ├── meter_fx.py         # The window's animated quality meter
-│   ├── theme.py            # Dark theme constants, chart styling
-│   ├── platform.py         # macOS Excel save/close/reopen
-│   ├── excel.py            # Workbook assembly + atomic save
-│   └── sheets/             # Trade_Log, Positions, Dashboard, Risk_Calc builders
-├── tests/                  # python -m unittest discover -s tests -t .
-├── config/config.json      # Your API credentials (git-ignored)
-├── data/                   # Journal entries, snapshot, XP stats, snoozes (git-ignored)
-└── logs/                   # journal.log, rotated at 1 MB (git-ignored)
+│   ├── refresh.py              # The pipeline: API → snapshot → workbook → prompt
+│   ├── core/                   # Shared foundations
+│   │   ├── settings.py         #   config, paths, logging, session
+│   │   ├── models.py           #   Trade and Snapshot, trade keys
+│   │   └── store.py            #   journal + snapshot as JSON, Excel-edit sync
+│   ├── broker/                 # tastytrade
+│   │   ├── api.py              #   account, trades, stops, yfinance prices
+│   │   └── stream.py           #   live listener: refresh on fills / stop changes
+│   ├── trades/                 # Pure logic, no I/O
+│   │   ├── journal.py          #   FIFO matching of fills into Trades
+│   │   └── metrics.py          #   Sharpe, Sortino, drawdown, streaks…
+│   ├── workbook/               # Excel output
+│   │   ├── excel.py            #   assembly, save, reopen
+│   │   ├── theme.py            #   dark theme, chart styling
+│   │   └── sheets/             #   Trade_Log, Positions, Dashboard, Risk_Calc
+│   ├── journaling/             # The journaling window
+│   │   ├── prompt.py           #   queues unjournaled trades, saves cards
+│   │   ├── prompt_ui.py        #   the tkinter window
+│   │   ├── meter_fx.py         #   its animated quality meter
+│   │   └── gamify.py           #   XP, levels, badges, streak
+│   └── system/                 # macOS
+│       ├── notify.py           #   notification banners
+│       └── platform.py         #   Excel and OneDrive control
+├── config/config.example.json  # Template: copy to config.json (git-ignored)
+├── launchd/                    # Background job definitions
+├── scripts/                    # Install jobs, build notifier, render artwork
+├── assets/                     # Icon and playbook artwork
+├── docs/                       # Roadmap
+├── tests/                      # python -m unittest discover -s tests -t .
+├── data/                       # Journal entries, snapshot, XP stats (git-ignored)
+└── logs/                       # journal.log, rotated at 1 MB (git-ignored)
 ```
 
 ## Editing Your Trades

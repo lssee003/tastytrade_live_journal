@@ -9,10 +9,12 @@ from unittest import mock
 
 import openpyxl
 
-from app import excel, gamify, prompt, store
-from app.platform import parse_sync_blocker
-from app.models import Snapshot, Trade, trade_key
+from app.core import store
+from app.core.models import Snapshot, Trade, trade_key
+from app.journaling import gamify, prompt
 from app.refresh import retry_workbook
+from app.system.platform import parse_sync_blocker
+from app.workbook import excel
 
 D = datetime(2026, 3, 2)
 OPEN = Trade(entry_date=D, ticker="AAPL", entry_price=100, qty=10)
@@ -117,7 +119,7 @@ class RebuildTest(unittest.TestCase):
             excel.create_live_journal(snap)
 
     def cells(self, key):
-        from app.sheets.trade_log import read_entries
+        from app.workbook.sheets.trade_log import read_entries
         return read_entries(openpyxl.load_workbook(self.book)["Trade_Log"])[key]
 
     def edit_in_excel(self, ticker, **cols):
@@ -290,7 +292,7 @@ class RebuildTest(unittest.TestCase):
                 self.on_save(OPEN.key, {"is_open": True, "strategy": "EP"})
                 on_disk.append(store.load_entries()[OPEN.key]["strategy"])
 
-        with mock.patch("app.prompt_ui.JournalWindow", Window), \
+        with mock.patch("app.journaling.prompt_ui.JournalWindow", Window), \
              mock.patch.object(prompt, "_spawn") as spawn:
             prompt._journal([{"key": OPEN.key}], {})
         self.assertEqual(on_disk, ["EP"])

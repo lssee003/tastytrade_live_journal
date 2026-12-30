@@ -10,7 +10,7 @@ and above all journaling losing trades (double XP).
 
 import json
 
-from app.settings import DATA_DIR
+from app.core.settings import DATA_DIR
 
 _STATS_FILE = DATA_DIR / "journal_stats.json"
 

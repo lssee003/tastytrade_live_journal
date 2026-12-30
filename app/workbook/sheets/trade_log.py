@@ -8,8 +8,8 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from app.models import Trade, trade_key
-from app.theme import COLOR_GREEN, COLOR_RED, apply_dark_theme, add_pnl_conditional_formatting, cf_fill
+from app.core.models import Trade, trade_key
+from app.workbook.theme import COLOR_GREEN, COLOR_RED, apply_dark_theme, add_pnl_conditional_formatting, cf_fill
 
 # Cycling accent colors for tag runs (Bloomberg-friendly palette)
 _TAG_COLORS = ["4EC9B0", "569CD6", "C586C0", "CE9178", "DCDCAA", "9CDCFE"]

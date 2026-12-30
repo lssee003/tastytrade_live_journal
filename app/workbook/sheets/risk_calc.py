@@ -23,13 +23,13 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.hyperlink import Hyperlink
 
-from app.theme import (
+from app.workbook.theme import (
     BG_HEADER, BORDER_COLOR, COLOR_BLUE, COLOR_GOLD, COLOR_GREEN, COLOR_ORANGE,
     COLOR_PURPLE, COLOR_RED, FILL_ALT, FILL_HEADER, FILL_PRIMARY,
     TEXT_HEADER, TEXT_MUTED, TEXT_PRIMARY, THIN_BORDER, cf_fill, fit_to_page,
 )
 
-_INFOGRAPHIC = Path(__file__).resolve().parents[2] / "assets" / "three_stop_playbook.png"
+_INFOGRAPHIC = Path(__file__).resolve().parents[3] / "assets" / "three_stop_playbook.png"
 
 # (row, label, hint, number format, default) — values live in column C
 _INPUTS = [

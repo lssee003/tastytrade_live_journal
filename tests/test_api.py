@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from app.api import fetch_stop_orders
+from app.broker.api import fetch_stop_orders
 
 
 def order(symbol, status="Live", kind="Stop", trigger="10.0", tif="GTC", price=None,

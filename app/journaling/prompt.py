@@ -2,7 +2,7 @@
 
 After each refresh, unjournaled trades are queued and a detached tkinter
 window walks through them one card at a time. Every field earns XP (see
-app.gamify); losing trades earn double. Skipping snoozes a trade until
+app.journaling.gamify); losing trades earn double. Skipping snoozes a trade until
 tomorrow — it comes back, it never silently disappears.
 
 Run `python main.py --journal` to work through the whole backlog on demand.
@@ -16,9 +16,10 @@ import subprocess
 import sys
 from datetime import date as dt_date, timedelta
 
-from app import gamify, store
-from app.notify import notify
-from app.settings import DATA_DIR, LOG_DIR, ROOT
+from app.core import store
+from app.core.settings import DATA_DIR, LOG_DIR, ROOT
+from app.journaling import gamify
+from app.system.notify import notify
 
 log = logging.getLogger("journal")
 
@@ -131,17 +132,17 @@ def _save_card(key: str, data: dict):
 
 
 def _rebuild_workbook():
-    """Entry point of the detached rebuild (python -m app.prompt --rebuild)."""
-    from app.excel import create_live_journal
+    """Entry point of the detached rebuild (python -m app.journaling.prompt --rebuild)."""
+    from app.workbook.excel import create_live_journal
     snap = store.load_snapshot()
     if snap:
         create_live_journal(snap)
 
 
 def _spawn(*args: str):
-    """Run `python -m app.prompt [args]` detached from this process."""
+    """Run `python -m app.journaling.prompt [args]` detached from this process."""
     subprocess.Popen(
-        [sys.executable, "-m", "app.prompt", *args],
+        [sys.executable, "-m", "app.journaling.prompt", *args],
         cwd=str(ROOT),
         start_new_session=True,
         stdout=subprocess.DEVNULL,
@@ -156,8 +157,8 @@ def detect_stop(ticker: str) -> float | None:
     """
     import asyncio
     from tastytrade import Account
-    from app.api import fetch_stop_orders
-    from app.settings import create_session, load_config
+    from app.broker.api import fetch_stop_orders
+    from app.core.settings import create_session, load_config
 
     async def lookup():
         config = load_config()
@@ -182,7 +183,7 @@ def _journal(trades: list[dict], context: dict):
     dead always-on-top window on screen until that process exits.
     """
     try:
-        from app.prompt_ui import JournalWindow
+        from app.journaling.prompt_ui import JournalWindow
     except ImportError:
         log.warning("tkinter not available — skipping prompt")
         return
@@ -202,7 +203,7 @@ def _journal(trades: list[dict], context: dict):
 
 
 def _run_queue():
-    """Entry point of the detached window process (python -m app.prompt)."""
+    """Entry point of the detached window process (python -m app.journaling.prompt)."""
     trades, context = _find_unjournaled()
     if trades:
         _journal_with_pid(trades, context)
@@ -269,9 +270,9 @@ def prompt_new_trades():
     _spawn()
 
 
-# ── Allow running as a standalone module: python -m app.prompt ────────────
+# ── Allow running as a standalone module: python -m app.journaling.prompt ────────────
 if __name__ == "__main__":
-    from app.settings import setup_logging
+    from app.core.settings import setup_logging
     setup_logging()
     if "--rebuild" in sys.argv[1:]:
         _rebuild_workbook()

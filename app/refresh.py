@@ -11,11 +11,11 @@ import logging
 from dataclasses import replace
 from datetime import datetime
 
-from app import store
-from app.api import fetch_market_data, fetch_portfolio_data, fetch_stop_orders
-from app.excel import create_live_journal
-from app.journal import build_trades, extract_open_symbols
-from app.models import Snapshot
+from app.broker.api import fetch_market_data, fetch_portfolio_data, fetch_stop_orders
+from app.core import store
+from app.core.models import Snapshot
+from app.trades.journal import build_trades, extract_open_symbols
+from app.workbook.excel import create_live_journal
 
 log = logging.getLogger("journal")
 
@@ -49,7 +49,7 @@ def _publish(portfolio: dict, config: dict):
     store.save_snapshot(snap)
     create_live_journal(snap)
 
-    from app.prompt import prompt_new_trades
+    from app.journaling.prompt import prompt_new_trades
     prompt_new_trades()
 
 

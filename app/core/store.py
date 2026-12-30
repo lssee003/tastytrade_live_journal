@@ -17,8 +17,8 @@ import json
 import os
 from contextlib import contextmanager
 
-from app.models import Snapshot, Trade
-from app.settings import DATA_DIR
+from app.core.models import Snapshot, Trade
+from app.core.settings import DATA_DIR
 
 JOURNAL_FILE = DATA_DIR / "journal.json"    # {trade_key: {field: value}}
 WRITTEN_FILE = DATA_DIR / "written.json"    # {build id: same shape, cells as built}

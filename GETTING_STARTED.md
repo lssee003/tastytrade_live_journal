@@ -25,10 +25,18 @@ pip install -r requirements.txt
 cp config/config.example.json config/config.json
 ```
 
-Open `config/config.json` and fill in `client_id`, `client_secret` and `account_number`. Leave `refresh_token` empty; the next step fills it in.
+The repo ships only the template, with placeholders. Your copy, `config/config.json`, is ignored by git. Open it and replace these:
 
-- `start_date`: ignore trades before this date. Delete the line to include everything.
-- `journal_file`: where the workbook goes. Use a full path or one starting with `~`, for example `~/Documents/live_journal.xlsx`. Delete the line to use the project folder.
+| Field | Put in | Required |
+|---|---|---|
+| `client_id` | Client ID of your tastytrade OAuth application | yes |
+| `client_secret` | Its client secret | yes |
+| `account_number` | Your tastytrade account number | yes |
+| `refresh_token` | Leave empty; step 3 fills it in | filled for you |
+| `start_date` | Ignore trades before this date (`YYYY-MM-DD`). Set to `""` to include everything | no |
+| `journal_file` | Where the workbook goes, for example `~/Documents/live_journal.xlsx`. A bare name goes in the project folder | no |
+
+The app won't start while a required field is empty or still says `YOUR_...`.
 
 ## 3. Log in to tastytrade
 
@@ -55,7 +63,7 @@ sh scripts/install_launchd.sh       # run at login, plus one refresh a day
 
 To stop and remove the background jobs: `sh scripts/install_launchd.sh uninstall`.
 
-For notifications with the app's own icon (needs Google Chrome): `sh assets/build_notifier.sh`.
+For notifications with the app's own icon (needs Google Chrome): `sh scripts/build_notifier.sh`.
 
 ## Where your private data lives
 
@@ -75,7 +83,7 @@ Back up `config/config.json` and `data/` yourself, because they aren't in git. I
 | Problem | Fix |
 |---|---|
 | `Config file not found` | Do step 2 |
-| `Missing or placeholder values in config` | Fill in the fields it names; if it's `refresh_token`, do step 3 |
+| `Fill in config/config.json first` | Fill in the fields it names; if it's `refresh_token`, do step 3 |
 | Login rejected or token revoked | Run `python get_token.py` again |
 | `No module named '_tkinter'` | `brew install python-tk`, then recreate `.venv` |
 | Anything else | Look in `logs/journal.log` |

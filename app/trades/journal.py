@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from datetime import date as dt_date, datetime
 
-from app.models import Trade
+from app.core.models import Trade
 
 log = logging.getLogger("journal")
 

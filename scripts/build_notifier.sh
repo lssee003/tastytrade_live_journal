@@ -1,12 +1,13 @@
 #!/bin/sh
 # Build ~/Applications/Trade Journal.app — a tiny AppleScript applet that posts
 # notifications, so banners carry the custom icon instead of Script Editor's.
-# app/prompt.py writes logs/notify.txt then launches it. Clicking the banner
+# app/journaling/prompt.py writes logs/notify.txt then launches it. Clicking the banner
 # relaunches the app with no message file, which opens the journal window.
-# Requires Google Chrome. Run from anywhere: sh assets/build_notifier.sh
+# Requires Google Chrome. Run from anywhere: sh scripts/build_notifier.sh
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$DIR")"
+ASSETS="$ROOT/assets"
 MSG="$ROOT/logs/notify.txt"
 PY="$ROOT/.venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)"
@@ -16,7 +17,7 @@ TMP="$(mktemp -d)"
 
 # 1. Icon: SVG -> 1024px PNG -> .icns
 printf '<html><body style="margin:0;background:transparent">%s</body></html>' \
-  "$(cat "$DIR/notify_icon.svg")" > "$TMP/page.html"
+  "$(cat "$ASSETS/notify_icon.svg")" > "$TMP/page.html"
 "$CHROME" --headless=new --disable-gpu --hide-scrollbars --default-background-color=00000000 \
   --window-size=1024,1024 --screenshot="$TMP/icon.png" "file://$TMP/page.html" 2>/dev/null
 mkdir "$TMP/icon.iconset"
@@ -58,6 +59,6 @@ cp "$TMP/applet.icns" "$APP/Contents/Resources/applet.icns"
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
 codesign --force --deep -s - "$APP"
 touch "$APP"
-cp "$TMP/icon.png" "$DIR/notify_icon.png"
+cp "$TMP/icon.png" "$ASSETS/notify_icon.png"
 rm -rf "$TMP"
 echo "built $APP"

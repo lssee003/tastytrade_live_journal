@@ -10,8 +10,9 @@ from unittest import mock
 
 from tastytrade.order import OrderStatus, OrderType
 
-from app import settings, stream
-from app.stream import FULL, STOPS, Refresher, classify
+from app.broker import stream
+from app.broker.stream import FULL, STOPS, Refresher, classify
+from app.core import settings
 
 
 def order(order_type=OrderType.LIMIT, status=OrderStatus.LIVE, fills=None):

@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date as dt_date, datetime, timedelta
 
-from app.models import Trade
+from app.core.models import Trade
 
 log = logging.getLogger("journal")
 

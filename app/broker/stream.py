@@ -23,9 +23,9 @@ import json
 import logging
 import time
 
-from app.notify import notify
+from app.core.settings import CONFIG_FILE, create_session, load_config
 from app.refresh import refresh, refresh_stops, retry_workbook
-from app.settings import CONFIG_FILE, create_session, load_config
+from app.system.notify import notify
 
 log = logging.getLogger("journal")
 
