@@ -1,5 +1,6 @@
-# Credentials
-config/config.json
+# Credentials: everything in config/ except the template
+config/*
+!config/config.example.json
 tokens.json
 .env
 
@@ -19,10 +20,13 @@ __pycache__/
 .idea/
 .vscode/
 *.swp
-.claude/settings.local.json
+.claude/
 
 # Logs
 logs/
+
+# Promo video working files
+brag-output/
 
 # OS
 .DS_Store

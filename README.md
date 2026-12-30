@@ -2,6 +2,8 @@
 
 A Python app that connects to your tastytrade account, fetches your trades and positions via the API, pulls live market data from yfinance, and generates a fully-formatted Excel workbook with Bloomberg Terminal dark styling. Everything you journal is kept in `data/journal.json`, so the workbook can be regenerated at any time without losing a note.
 
+New here? Start with [GETTING_STARTED.md](GETTING_STARTED.md).
+
 ## What You Get
 
 The generated Excel file has 4 sheets:
@@ -33,21 +35,10 @@ pip install -r requirements.txt
 ### 2. Create your config file
 
 ```bash
-mkdir -p config
+cp config/config.example.json config/config.json
 ```
 
-Create `config/config.json` with your tastytrade API credentials:
-
-```json
-{
-  "client_id": "YOUR_CLIENT_ID",
-  "client_secret": "YOUR_CLIENT_SECRET",
-  "refresh_token": "",
-  "account_number": "YOUR_ACCOUNT_NUMBER",
-  "start_date": "2025-01-01",
-  "journal_file": "~/Library/CloudStorage/OneDrive-Personal/live_journal.xlsx"
-}
-```
+Then fill in your tastytrade API credentials:
 
 | Field | Where to find it |
 |-------|-----------------|
@@ -116,19 +107,12 @@ Every connect and reconnect runs a catch-up refresh, since missed events aren't 
 
 If tastytrade rejects the login (token revoked), a notification appears straight away and then once a day until it's fixed. Run `python get_token.py`; the listener picks up the new token within seconds, no restart needed.
 
-Two launchd jobs (edit the paths in them, then install both):
+Two launchd jobs, installed with `sh scripts/install_launchd.sh` (it fills in your project path; add `uninstall` to remove them):
 
 - `com.tastytrade.journal-stream.plist`: runs `main.py --stream` at login and restarts it if it exits.
-- `com.tastytrade.journal-refresh.plist`: one daily safety-net refresh at 05:15 SGT, after the US close.
+- `com.tastytrade.journal-refresh.plist`: one daily safety-net refresh at 05:15 local time. That is after the US close in Singapore; change the hour for your timezone.
 
-```bash
-for job in stream refresh; do
-  cp com.tastytrade.journal-$job.plist ~/Library/LaunchAgents/
-  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tastytrade.journal-$job.plist
-done
-```
-
-After changing a plist, `launchctl bootout gui/$(id -u)/com.tastytrade.journal-<job>` first, then bootstrap again. While the Mac sleeps there are no live updates; it catches up on wake.
+Re-run the script after changing a plist. While the Mac sleeps there are no live updates; it catches up on wake.
 
 ### Journal your trades
 
