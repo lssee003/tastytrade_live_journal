@@ -2,6 +2,10 @@
 
 A Python app that connects to your tastytrade account, fetches your trades and positions via the API, pulls live market data from yfinance, and generates a fully-formatted Excel workbook with Bloomberg Terminal dark styling. Everything you journal is kept in `data/journal.json`, so the workbook can be regenerated at any time without losing a note.
 
+[![Watch the 30-second intro](assets/intro.jpg)](assets/intro.mp4)
+
+*30-second intro: a new entry is journaled while it's still open, then lands in the Trade_Log. All trades shown are made up.*
+
 New here? Start with [GETTING_STARTED.md](GETTING_STARTED.md).
 
 ## What You Get
